@@ -1,0 +1,83 @@
+<?php
+
+use App\Http\Controllers\Api\AddressController;
+use App\Http\Controllers\Api\Admin\AdminApiController;
+use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\CatalogController;
+use App\Http\Controllers\Api\HealthController;
+use App\Http\Controllers\Api\MediaController;
+use App\Http\Controllers\Api\OrderController;
+use App\Http\Controllers\Api\PaymentController;
+use App\Http\Controllers\Api\RiderController;
+use Illuminate\Support\Facades\Route;
+
+Route::prefix('v1')->group(function () {
+    Route::get('/health', HealthController::class);
+    Route::get('/settings/public', [CatalogController::class, 'settings']);
+    Route::get('/services', [CatalogController::class, 'services']);
+    Route::get('/items', [CatalogController::class, 'items']);
+    Route::get('/rates', [CatalogController::class, 'rates']);
+
+    Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:auth');
+    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:auth');
+    Route::post('/payments/razorpay/webhook', [PaymentController::class, 'webhook']);
+
+    Route::middleware('auth:sanctum')->group(function () {
+        Route::get('/auth/me', [AuthController::class, 'me']);
+        Route::post('/auth/logout', [AuthController::class, 'logout']);
+        Route::post('/auth/verify-phone', [AuthController::class, 'verifyPhone']);
+
+        Route::post('/media/upload', [MediaController::class, 'upload'])->middleware('throttle:uploads');
+
+        Route::get('/addresses', [AddressController::class, 'index']);
+        Route::post('/addresses', [AddressController::class, 'store']);
+
+        Route::get('/orders', [OrderController::class, 'index']);
+        Route::post('/orders', [OrderController::class, 'store']);
+        Route::get('/orders/{order}', [OrderController::class, 'show']);
+        Route::post('/orders/{order}/status', [OrderController::class, 'updateStatus']);
+
+        Route::post('/payments/razorpay/order', [PaymentController::class, 'createRazorpayOrder']);
+        Route::post('/payments/confirm', [PaymentController::class, 'confirm']);
+        Route::post('/payments/upi-qr', [PaymentController::class, 'upiQr']);
+
+        Route::get('/rider/run-sheet', [RiderController::class, 'runSheet']);
+        Route::post('/rider/orders/{order}/collect', [RiderController::class, 'collectPayment']);
+        Route::post('/rider/settlements', [RiderController::class, 'settleCash'])->middleware('role:super_admin,floor_operator');
+
+        Route::prefix('admin')->middleware('admin')->group(function () {
+            $admin = AdminApiController::class;
+            Route::get('/dashboard', [$admin, 'dashboard']);
+            Route::get('/units', [$admin, 'units']);
+            Route::post('/units', [$admin, 'storeUnit']);
+            Route::get('/items', [$admin, 'items']);
+            Route::post('/items', [$admin, 'storeItem']);
+            Route::get('/services', [$admin, 'services']);
+            Route::post('/services', [$admin, 'storeService']);
+            Route::get('/rates', [$admin, 'rates']);
+            Route::post('/rates', [$admin, 'storeRate']);
+            Route::get('/clients', [$admin, 'clients']);
+            Route::post('/clients', [$admin, 'storeClient']);
+            Route::get('/orders', [$admin, 'orders']);
+            Route::patch('/orders/{order}', [$admin, 'updateOrder']);
+            Route::get('/plant', [$admin, 'plant']);
+            Route::post('/plant/{order}/move', [$admin, 'movePlant']);
+            Route::get('/employees', [$admin, 'employees']);
+            Route::post('/employees', [$admin, 'storeEmployee']);
+            Route::get('/labour/sheet', [$admin, 'labourSheet']);
+            Route::post('/labour/attendance', [$admin, 'saveAttendance']);
+            Route::post('/labour/advance', [$admin, 'saveAdvance']);
+            Route::post('/labour/nominate', [$admin, 'nominatePay']);
+            Route::get('/accounts', [$admin, 'accounts']);
+            Route::get('/settlements', [$admin, 'settlements']);
+            Route::post('/settlements', [$admin, 'storeSettlement']);
+            Route::get('/settings', [$admin, 'settings']);
+            Route::put('/settings', [$admin, 'updateSettings']);
+            Route::get('/menus', [$admin, 'menus']);
+            Route::post('/menus', [$admin, 'storeMenu']);
+            Route::put('/menus/{menu}', [$admin, 'updateMenu']);
+            Route::delete('/menus/{menu}', [$admin, 'destroyMenu']);
+            Route::post('/menus/sync-role', [$admin, 'syncMenuRole']);
+        });
+    });
+});
