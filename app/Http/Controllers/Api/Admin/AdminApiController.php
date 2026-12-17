@@ -224,6 +224,23 @@ class AdminApiController extends Controller
             ]);
         }
 
+        // Push to assigned rider (FCM when configured; logged in local otherwise)
+        if ($order->rider_id) {
+            $rider = User::query()->find($order->rider_id);
+            if ($rider) {
+                $title = $order->status === 'RIDER_ASSIGNED'
+                    ? 'New run assigned'
+                    : 'Order updated';
+                $body = "Order {$order->order_number} is now {$order->status}";
+                app(\App\Services\FcmNotifier::class)->notifyUser($rider, $title, $body, [
+                    'order_id' => (string) $order->id,
+                    'order_number' => (string) $order->order_number,
+                    'status' => (string) $order->status,
+                    'path' => '/rider/',
+                ]);
+            }
+        }
+
         return response()->json([
             'data' => $order->fresh(['client.user', 'rider']),
             'message' => 'Order updated',
@@ -444,7 +461,7 @@ class AdminApiController extends Controller
     public function settings()
     {
         return response()->json([
-            'settings' => [
+            'settings' => array_merge([
                 'currency_code' => SystemSetting::getValue('currency_code', 'INR'),
                 'currency_symbol' => SystemSetting::getValue('currency_symbol', '₹'),
                 'currency_locale' => SystemSetting::getValue('currency_locale', 'en-IN'),
@@ -456,7 +473,7 @@ class AdminApiController extends Controller
                 'company_ifsc' => SystemSetting::getValue('company_ifsc', ''),
                 'company_bank_branch' => SystemSetting::getValue('company_bank_branch', ''),
                 'company_upi_vpa' => SystemSetting::getValue('company_upi_vpa', ''),
-            ],
+            ], \App\Support\WebsiteContent::all()),
         ]);
     }
 
@@ -476,12 +493,33 @@ class AdminApiController extends Controller
             'company_ifsc' => 'nullable|string',
             'company_bank_branch' => 'nullable|string',
             'company_upi_vpa' => 'nullable|string',
+            'site_hero_title' => 'nullable|string|max:160',
+            'site_hero_subtitle' => 'nullable|string|max:400',
+            'site_about' => 'nullable|string|max:2000',
+            'site_step_1' => 'nullable|string|max:200',
+            'site_step_2' => 'nullable|string|max:200',
+            'site_step_3' => 'nullable|string|max:200',
+            'site_phone' => 'nullable|string|max:40',
+            'site_email' => 'nullable|email|max:120',
+            'site_address' => 'nullable|string|max:400',
+            'site_hours' => 'nullable|string|max:120',
+            'site_cta_label' => 'nullable|string|max:60',
+            'site_cta_secondary' => 'nullable|string|max:60',
+            'site_footer_text' => 'nullable|string|max:120',
+            'brand_logo_light' => 'nullable|string|max:500',
+            'brand_logo_dark' => 'nullable|string|max:500',
+            'brand_favicon' => 'nullable|string|max:500',
+            'app_min_version' => 'nullable|string|max:20',
+            'app_force_update' => 'nullable|boolean',
+            'app_update_message' => 'nullable|string|max:240',
+            'app_store_url' => 'nullable|string|max:500',
         ]);
 
         foreach ([
             'currency_code', 'currency_symbol', 'currency_locale', 'currency_display_mode',
             'razorpay_key_id', 'company_bank_name', 'company_account_number', 'company_ifsc',
             'company_bank_branch', 'company_upi_vpa',
+            ...\App\Support\WebsiteContent::KEYS,
         ] as $key) {
             if (array_key_exists($key, $data)) {
                 SystemSetting::setValue($key, $data[$key] ?? '');
@@ -489,6 +527,7 @@ class AdminApiController extends Controller
         }
 
         SystemSetting::setValue('razorpay_enabled', $request->boolean('razorpay_enabled') ? '1' : '0');
+        SystemSetting::setValue('app_force_update', $request->boolean('app_force_update') ? '1' : '0');
 
         if (!empty($data['razorpay_key_secret'])) {
             SystemSetting::setValue('razorpay_key_secret', $data['razorpay_key_secret'], true);

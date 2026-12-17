@@ -35,4 +35,10 @@ return [
         ],
     ],
 
+    'fcm' => [
+        // Legacy FCM server key. Leave empty in local — notifier logs instead of sending.
+        'server_key' => env('FCM_SERVER_KEY'),
+    ],
+
 ];
+

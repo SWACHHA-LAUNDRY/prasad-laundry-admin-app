@@ -8,6 +8,7 @@ use App\Models\Rate;
 use App\Models\Service;
 use App\Models\SystemSetting;
 use App\Support\Money;
+use App\Support\WebsiteContent;
 use Illuminate\Http\Request;
 
 class CatalogController extends Controller
@@ -57,6 +58,8 @@ class CatalogController extends Controller
 
     public function settings()
     {
+        $site = WebsiteContent::all();
+
         return response()->json([
             'currency' => Money::settings(),
             'currency_note' => Money::note(),
@@ -69,6 +72,32 @@ class CatalogController extends Controller
                     'water' => '#7EC8E3',
                     'bg' => '#F7F9FC',
                 ],
+                'logo_light' => $site['brand_logo_light'] ?: null,
+                'logo_dark' => $site['brand_logo_dark'] ?: null,
+                'favicon' => $site['brand_favicon'] ?: null,
+            ],
+            'app' => [
+                'min_version' => $site['app_min_version'] ?: '1.0.0',
+                'force_update' => in_array((string) ($site['app_force_update'] ?? '0'), ['1', 'true'], true),
+                'update_message' => $site['app_update_message'] ?: 'Please update SWACHHA Laundry to continue.',
+                'store_url' => $site['app_store_url'] ?: null,
+            ],
+            'website' => [
+                'hero_title' => $site['site_hero_title'],
+                'hero_subtitle' => $site['site_hero_subtitle'],
+                'about' => $site['site_about'],
+                'steps' => [
+                    $site['site_step_1'],
+                    $site['site_step_2'],
+                    $site['site_step_3'],
+                ],
+                'phone' => $site['site_phone'],
+                'email' => $site['site_email'],
+                'address' => $site['site_address'],
+                'hours' => $site['site_hours'],
+                'cta_label' => $site['site_cta_label'],
+                'cta_secondary' => $site['site_cta_secondary'],
+                'footer_text' => $site['site_footer_text'],
             ],
             'razorpay_enabled' => SystemSetting::getValue('razorpay_enabled', '0') === '1',
             'razorpay_key_id' => SystemSetting::getValue('razorpay_key_id', ''),

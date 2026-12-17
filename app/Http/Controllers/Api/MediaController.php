@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 /**
- * Authenticated image uploads (weight scale photos, item images).
+ * Authenticated image uploads (weight photos, item images, brand assets).
  * Validates mime/size; stores under storage/app/public/uploads.
  */
 class MediaController extends Controller
@@ -20,21 +20,28 @@ class MediaController extends Controller
                 'required',
                 'file',
                 'max:5120', // 5 MB
-                'mimes:jpg,jpeg,png,webp',
-                'mimetypes:image/jpeg,image/png,image/webp',
+                'mimes:jpg,jpeg,png,webp,ico',
             ],
-            'purpose' => 'nullable|in:weight_photo,item_image,service_icon,other',
+            'purpose' => 'nullable|in:weight_photo,item_image,service_icon,brand_logo_light,brand_logo_dark,brand_favicon,other',
         ]);
 
         $file = $data['file'];
         $purpose = $data['purpose'] ?? 'other';
         $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
-        $name = $purpose . '/' . now()->format('Y/m') . '/' . Str::uuid() . '.' . $ext;
 
+        if ($purpose === 'brand_favicon' && ! in_array($ext, ['png', 'ico', 'webp', 'jpg', 'jpeg'], true)) {
+            $ext = 'png';
+        }
+
+        $name = $purpose . '/' . now()->format('Y/m') . '/' . Str::uuid() . '.' . $ext;
         $path = $file->storeAs('uploads', $name, 'public');
+        $relative = Storage::disk('public')->url($path);
+        $absolute = str_starts_with($relative, 'http')
+            ? $relative
+            : rtrim((string) config('app.url'), '/') . '/' . ltrim($relative, '/');
 
         return response()->json([
-            'url' => Storage::disk('public')->url($path),
+            'url' => $absolute,
             'path' => $path,
             'purpose' => $purpose,
             'size' => $file->getSize(),

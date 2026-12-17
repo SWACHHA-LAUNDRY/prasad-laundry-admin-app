@@ -34,6 +34,7 @@ class DatabaseSeeder extends Seeder
         SystemSetting::setValue('company_account_number', '');
         SystemSetting::setValue('company_ifsc', '');
         SystemSetting::setValue('company_bank_branch', '');
+        \App\Support\WebsiteContent::seedDefaults();
 
         User::query()->updateOrCreate(
             ['email' => 'admin@swachha.local'],

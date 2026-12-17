@@ -6,7 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
@@ -47,6 +50,7 @@ class AuthController extends Controller
         $data = $request->validate([
             'email' => 'required|email',
             'password' => 'required|string',
+            'remember' => 'nullable|boolean',
         ]);
 
         $user = User::query()->where('email', $data['email'])->first();
@@ -54,11 +58,16 @@ class AuthController extends Controller
             throw ValidationException::withMessages(['email' => ['Invalid credentials.']]);
         }
 
-        $token = $user->createToken($user->role)->plainTextToken;
+        $remember = $request->boolean('remember', true);
+        // Unchecked: 24 hours. Remember me: 2 years on this device (survives browser close).
+        $expiresAt = $remember ? now()->addYears(2) : now()->addDay();
+        $token = $user->createToken($user->role, ['*'], $expiresAt)->plainTextToken;
 
         return response()->json([
             'token' => $token,
             'user' => $user->load('clientProfile'),
+            'remember' => $remember,
+            'expires_at' => $expiresAt->toIso8601String(),
         ]);
     }
 
@@ -93,5 +102,90 @@ class AuthController extends Controller
         ]);
 
         return response()->json(['message' => 'Phone verified', 'user' => $user->fresh()]);
+    }
+
+    public function forgotPassword(Request $request)
+    {
+        $data = $request->validate([
+            'email' => 'required|email',
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $user = User::query()->where('email', $email)->where('is_active', true)->first();
+
+        // Always return the same message to avoid email enumeration.
+        $response = [
+            'message' => 'If that email is registered, a reset code has been sent.',
+        ];
+
+        if (!$user) {
+            return response()->json($response);
+        }
+
+        $code = (string) random_int(100000, 999999);
+
+        DB::table('password_reset_tokens')->updateOrInsert(
+            ['email' => $email],
+            ['token' => Hash::make($code), 'created_at' => now()]
+        );
+
+        try {
+            Mail::raw(
+                "Your SWACHHA Laundry password reset code is: {$code}\n\nThis code expires in 30 minutes.\nIf you did not request this, you can ignore this email.",
+                function ($message) use ($email) {
+                    $message->to($email)->subject('SWACHHA Laundry — password reset code');
+                }
+            );
+        } catch (\Throwable $e) {
+            Log::warning('Password reset mail failed', [
+                'email' => $email,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        Log::info('Password reset code generated', ['email' => $email]);
+
+        if (app()->environment('local')) {
+            $response['dev_code'] = $code;
+        }
+
+        return response()->json($response);
+    }
+
+    public function resetPassword(Request $request)
+    {
+        $data = $request->validate([
+            'email' => 'required|email',
+            'code' => 'required|string|size:6',
+            'password' => 'required|string|min:6|confirmed',
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $row = DB::table('password_reset_tokens')->where('email', $email)->first();
+
+        $createdAt = $row?->created_at ? \Carbon\Carbon::parse($row->created_at) : null;
+        if (
+            !$row ||
+            !$createdAt ||
+            $createdAt->lt(now()->subMinutes(30)) ||
+            !Hash::check($data['code'], $row->token)
+        ) {
+            throw ValidationException::withMessages([
+                'code' => ['Invalid or expired reset code.'],
+            ]);
+        }
+
+        $user = User::query()->where('email', $email)->where('is_active', true)->first();
+        if (!$user) {
+            throw ValidationException::withMessages([
+                'email' => ['Account not found.'],
+            ]);
+        }
+
+        $user->update(['password' => $data['password']]);
+        $user->tokens()->delete();
+        DB::table('password_reset_tokens')->where('email', $email)->delete();
+
+        return response()->json(['message' => 'Password updated. You can sign in now.']);
     }
 }

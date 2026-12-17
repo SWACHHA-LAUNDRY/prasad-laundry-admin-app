@@ -19,7 +19,9 @@ Client, rider, and admin are **one** Next app: `/app`, `/rider`, `/admin` after 
 
 ## PHP (API)
 
-Laravel 12 needs **PHP 8.2+**. In hPanel: **Advanced → PHP Configuration → 8.4**.
+Laravel 12 needs **PHP 8.2+**. In hPanel: **Advanced → PHP Configuration → 8.2 or 8.3 or 8.4**.
+
+`composer.lock` is generated with `platform.php = 8.2.28` so Hostinger Git deploy’s `composer install` works even when the build PHP is 8.2/8.3 (Symfony 7, not Symfony 8).
 
 ## Laravel API steps
 
@@ -57,6 +59,21 @@ Tables are **not** auto-created — `migrate` is required.
 
 5. Cron every minute: `php /home/USER/path/to/artisan schedule:run`
 
+## Assets that must NOT be wiped on deploy
+
+| Keep forever on API server | Why |
+|----------------------------|-----|
+| `storage/app/public/` (uploads) | Brand logos, favicon, weight photos, item images |
+| `storage/` logs/cache/sessions | Runtime |
+| `.env` | Secrets |
+| MySQL database | All business + website settings |
+
+Admin-uploaded logos/photos are **not** in the Next.js project. They are stored under Laravel `storage/app/public/uploads` and linked via `public/storage` (`php artisan storage:link`).
+
+**Deploy Laravel carefully:** replace `app/`, `routes/`, `vendor` (via composer), etc. — do **not** delete `storage/app/public` or re-upload an empty `storage` folder from git (uploads are gitignored).
+
+Default logos inside `prasad-laundry-web/public/` are only fallbacks; once Brand URLs are set in Admin Settings, the live app uses storage URLs and UI redeploys will not replace those.
+
 ## Next.js UI steps
 
 On your PC (before upload):
@@ -83,12 +100,20 @@ RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^ index.html [QSA,L]
 ```
 
+## PWA + Android (rider push / GPS)
+
+- Web PWA checklist: `prasad-laundry-web/HOSTINGER_PWA.md`
+- Capacitor Android shell: `prasad-laundry-android/` (Play internal: `PLAY_INTERNAL.md`)
+- After migrate, set optional `FCM_SERVER_KEY` in `.env` for push when admin assigns a rider
+- Endpoints: `POST /api/v1/devices/register`, `POST /api/v1/rider/location`, `GET /api/v1/admin/rider-locations`
+
 ## Repos
 
 | Keep | Role |
 |------|------|
 | `prasad-laundry-admin-app` | API + DB |
-| `prasad-laundry-web` | UI (all three roles) |
+| `prasad-laundry-web` | UI / PWA (all three roles) |
+| `prasad-laundry-android` | Thin Capacitor shell (FCM + GPS) |
 
 Do **not** deploy old `prasad-laundry-client-app` / `prasad-laundry-rider-app`.
 

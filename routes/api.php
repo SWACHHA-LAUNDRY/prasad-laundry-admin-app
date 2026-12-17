@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AddressController;
 use App\Http\Controllers\Api\Admin\AdminApiController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CatalogController;
+use App\Http\Controllers\Api\DeviceController;
 use App\Http\Controllers\Api\HealthController;
 use App\Http\Controllers\Api\MediaController;
 use App\Http\Controllers\Api\OrderController;
@@ -20,6 +21,8 @@ Route::prefix('v1')->group(function () {
 
     Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:auth');
     Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:auth');
+    Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:auth');
+    Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:auth');
     Route::post('/payments/razorpay/webhook', [PaymentController::class, 'webhook']);
 
     Route::middleware('auth:sanctum')->group(function () {
@@ -45,9 +48,14 @@ Route::prefix('v1')->group(function () {
         Route::post('/rider/orders/{order}/collect', [RiderController::class, 'collectPayment']);
         Route::post('/rider/settlements', [RiderController::class, 'settleCash'])->middleware('role:super_admin,floor_operator');
 
+        Route::post('/devices/register', [DeviceController::class, 'registerToken']);
+        Route::post('/devices/unregister', [DeviceController::class, 'unregisterToken']);
+        Route::post('/rider/location', [DeviceController::class, 'pingLocation']);
+
         Route::prefix('admin')->middleware('admin')->group(function () {
             $admin = AdminApiController::class;
             Route::get('/dashboard', [$admin, 'dashboard']);
+            Route::get('/rider-locations', [DeviceController::class, 'latestLocations']);
             Route::get('/units', [$admin, 'units']);
             Route::post('/units', [$admin, 'storeUnit']);
             Route::get('/items', [$admin, 'items']);
