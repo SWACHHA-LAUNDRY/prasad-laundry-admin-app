@@ -25,28 +25,38 @@ Laravel 12 needs **PHP 8.2+**. In hPanel: **Advanced → PHP Configuration → 8
 
 ## Laravel API steps
 
-1. Create MySQL database + user in hPanel.
-2. Upload Laravel project; document root = `public/`.
-3. Copy `.env.example` → `.env`:
+1. Create MySQL database + user in hPanel (**Databases → MySQL**). Copy the **exact** name/user Hostinger shows (often prefixed, e.g. `u123456789_laundry`).
+2. Upload / Git-deploy Laravel project; document root = **`public/`** (folder that has `index.php` + `.htaccess`).
+3. Keep / restore `public/.htaccess` from the repo. Hostinger sometimes overwrites it — if `/api/v1/health` becomes a Hostinger “Page Does Not Exist” HTML page, put the Laravel `.htaccess` back in `public/`.
+4. `.env` is **not** in git (good). Create it once on the server and do **not** delete it on redeploy:
 
 ```env
 APP_ENV=production
 APP_DEBUG=false
-APP_URL=https://api.yourdomain.com
+APP_URL=https://laundry.xcelrate.in
+APP_KEY=base64:...   # required, must stay set
 DB_CONNECTION=mysql
-DB_HOST=127.0.0.1
+DB_HOST=localhost
 DB_PORT=3306
-DB_DATABASE=...
-DB_USERNAME=...
-DB_PASSWORD=...
-FRONTEND_URL=https://app.yourdomain.com
-RIDER_URL=https://app.yourdomain.com
-SANCTUM_STATEFUL_DOMAINS=app.yourdomain.com,api.yourdomain.com
+DB_DATABASE=uXXXX_your_db_name
+DB_USERNAME=uXXXX_your_db_user
+DB_PASSWORD=your_mysql_password
+FRONTEND_URL=https://app.laundry.xcelrate.in
+RIDER_URL=https://app.laundry.xcelrate.in
+SANCTUM_STATEFUL_DOMAINS=app.laundry.xcelrate.in,laundry.xcelrate.in
 QUEUE_CONNECTION=database
 FILESYSTEM_DISK=public
+INSTALL_TOKEN=long-random-secret
 ```
 
-4. Create tables (pick one):
+### If health says `Database connection failed`
+- Use **`DB_HOST=localhost`** on Hostinger (preferred over `127.0.0.1`).
+- `DB_DATABASE` / `DB_USERNAME` must match hPanel **exactly** (including `u…_` prefix).
+- Password: reset in hPanel if unsure; no spaces/quotes around values in `.env`.
+- After editing `.env`, clear cache if present: delete `bootstrap/cache/config.php` or run `php artisan config:clear`.
+- Recheck: `https://laundry.xcelrate.in/api/v1/health` → `"connected": true`.
+
+5. Create tables (pick one):
 
 **A) No SSH — web installer**
 1. In `.env` set a secret, e.g. `INSTALL_TOKEN=my-long-random-secret`
@@ -68,7 +78,11 @@ Tables are **not** auto-created — run installer or `migrate` once.
 **Later updates (new migrations after deploy):** Admin app → **Server health** → *Apply pending table updates*  
 (API: `GET/POST /api/v1/admin/server-health` — runs `migrate --force` only; never wipes data.)
 
-5. Cron every minute: `php /home/USER/path/to/artisan schedule:run`
+6. Cron every minute: `php /home/USER/path/to/artisan schedule:run`
+
+### `public/.htaccess` (must stay this shape)
+
+Git tracks `public/.htaccess`. If deploy overwrites it, restore from GitHub or paste the file from the repo. Without rewrite rules, `/api/v1/health` shows Hostinger’s HTML 404 even though Laravel is installed.
 
 ## Assets that must NOT be wiped on deploy
 

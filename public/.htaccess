@@ -5,7 +5,10 @@
 
     RewriteEngine On
 
-    # Handle Authorization Header
+    # Hostinger / shared hosting: keep Laravel front controller
+    DirectoryIndex index.php
+
+    # Handle Authorization Header (Sanctum / API Bearer)
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
@@ -23,3 +26,8 @@
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^ index.php [L]
 </IfModule>
+
+# Deny access to sensitive files if docroot is mis-pointed
+<FilesMatch "^\.env">
+    Require all denied
+</FilesMatch>
