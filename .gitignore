@@ -3,11 +3,15 @@
 /public/build
 /public/hot
 /public/storage
-# Never commit uploaded images (live files stay only on the server)
-/public/uploads
-/storage/app/public/uploads
-/storage/app/public/**
+# Never commit uploaded images (live files stay only on the server).
+# Placeholders: public/uploads/.gitignore + storage/app/public/uploads/.gitignore (force-added).
+/public/uploads/*
+!/public/uploads/.gitignore
+/storage/app/public/*
 !/storage/app/public/.gitignore
+!/storage/app/public/uploads/
+/storage/app/public/uploads/*
+!/storage/app/public/uploads/.gitignore
 /storage/app/INSTALLED
 /storage/*.key
 /storage/pail
@@ -29,11 +33,11 @@ yarn-error.log
 /.vscode
 /.zed
 
-# Keep tracked (DO commit / DO deploy from git — do not delete on server by hand):
+# Keep tracked (DO commit / DO deploy from git — restores correct rewrite rules):
 #   public/.htaccess
 #   public/index.php
 #
-# Keep on server only (NEVER wipe on Hostinger deploy):
+# Keep on server only (NEVER wipe on Hostinger deploy — not in git):
 #   .env
 #   storage/app/public/uploads/**
 #   storage/logs/**
