@@ -65,6 +65,9 @@ php artisan storage:link
 
 Tables are **not** auto-created — run installer or `migrate` once.
 
+**Later updates (new migrations after deploy):** Admin app → **Server health** → *Apply pending table updates*  
+(API: `GET/POST /api/v1/admin/server-health` — runs `migrate --force` only; never wipes data.)
+
 5. Cron every minute: `php /home/USER/path/to/artisan schedule:run`
 
 ## Assets that must NOT be wiped on deploy

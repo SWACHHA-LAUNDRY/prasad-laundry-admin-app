@@ -155,7 +155,8 @@ class DatabaseSeeder extends Seeder
             ['menu_name' => 'Accounts', 'menu_controller' => 'admin.accounts', 'menu_icon' => 'book', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 6],
             ['menu_name' => 'Rider Settlements', 'menu_controller' => 'admin.rider-settlements', 'menu_icon' => 'bike', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 7],
             ['menu_name' => 'Settings', 'menu_controller' => 'admin.settings', 'menu_icon' => 'settings', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 8],
-            ['menu_name' => 'Menu Manage', 'menu_controller' => 'admin.menus', 'menu_icon' => 'menu', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 9],
+            ['menu_name' => 'Server Health', 'menu_controller' => 'admin.server-health', 'menu_icon' => 'activity', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 9],
+            ['menu_name' => 'Menu Manage', 'menu_controller' => 'admin.menus', 'menu_icon' => 'menu', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 10],
         ];
 
         $ids = [];

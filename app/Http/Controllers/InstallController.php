@@ -91,7 +91,7 @@ class InstallController extends Controller
         if ($this->isLocked() || $this->tablesReady()) {
             return response()->view('install', [
                 'status' => $status,
-                'message' => 'Already installed. Delete storage/app/INSTALLED only if you intentionally need to re-run (dangerous).',
+                'message' => 'Already installed. For later schema updates use Admin → Server health (safe migrate). Do not delete INSTALLED unless you know what you are doing.',
                 'error' => null,
                 'token' => '',
             ], 409);

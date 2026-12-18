@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AddressController;
 use App\Http\Controllers\Api\Admin\AdminApiController;
+use App\Http\Controllers\Api\Admin\ServerHealthController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CatalogController;
 use App\Http\Controllers\Api\DeviceController;
@@ -86,6 +87,9 @@ Route::prefix('v1')->group(function () {
             Route::put('/menus/{menu}', [$admin, 'updateMenu']);
             Route::delete('/menus/{menu}', [$admin, 'destroyMenu']);
             Route::post('/menus/sync-role', [$admin, 'syncMenuRole']);
+            Route::get('/server-health', [ServerHealthController::class, 'show']);
+            Route::post('/server-health/migrate', [ServerHealthController::class, 'migrate'])
+                ->middleware('throttle:3,1');
         });
     });
 });
