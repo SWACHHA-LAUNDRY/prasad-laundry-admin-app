@@ -84,18 +84,36 @@ Tables are **not** auto-created — run installer or `migrate` once.
 
 Git tracks `public/.htaccess`. If deploy overwrites it, restore from GitHub or paste the file from the repo. Without rewrite rules, `/api/v1/health` shows Hostinger’s HTML 404 even though Laravel is installed.
 
-## Assets that must NOT be wiped on deploy
+## Assets / files on deploy (read this)
 
-| Keep forever on API server | Why |
-|----------------------------|-----|
-| `storage/app/public/` (uploads) | Brand logos, favicon, weight photos, item images |
-| `storage/` logs/cache/sessions | Runtime |
-| `.env` | Secrets |
+### Git tracks these (safe to redeploy — restores correct files)
+
+| File | Why tracked |
+|------|-------------|
+| `public/.htaccess` | Laravel rewrite rules. Hostinger may overwrite with a bad default — **redeploy restores the good one from git**. Do **not** remove it from the repo. |
+| `public/index.php` | Front controller |
+
+### Git ignores these (live only on server — never wipe)
+
+| Path | Why |
+|------|-----|
+| `.env` | Secrets / DB / `APP_KEY` |
+| `storage/app/public/uploads/**` | Brand logos, favicon, weight photos, item images |
+| `storage/logs/**`, cache, sessions | Runtime |
+| `public/storage` | Symlink only (`php artisan storage:link`) |
 | MySQL database | All business + website settings |
 
-Admin-uploaded logos/photos are **not** in the Next.js project. They are stored under Laravel `storage/app/public/uploads` and linked via `public/storage` (`php artisan storage:link`).
+Uploads are stored by the API in **`storage/app/public/uploads`**, not inside Next.js. URLs are `/storage/uploads/...` via the symlink.
 
-**Deploy Laravel carefully:** replace `app/`, `routes/`, `vendor` (via composer), etc. — do **not** delete `storage/app/public` or re-upload an empty `storage` folder from git (uploads are gitignored).
+### Hostinger Git deploy settings
+
+In the deploy panel, turn **OFF** options like:
+- “Delete files that are not in the repository”
+- “Clean destination” / full wipe of the folder
+
+Those options **delete uploaded images** and can remove `.env`.
+
+If you must clean: redeploy code only, then confirm `storage/app/public/uploads` and `.env` still exist. Re-run `php artisan storage:link` if `/storage/...` images 404.
 
 Default logos inside `prasad-laundry-web/public/` are only fallbacks; once Brand URLs are set in Admin Settings, the live app uses storage URLs and UI redeploys will not replace those.
 

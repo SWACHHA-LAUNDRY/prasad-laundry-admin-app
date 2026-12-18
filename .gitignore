@@ -3,12 +3,19 @@
 /public/build
 /public/hot
 /public/storage
+# Never commit uploaded images (live files stay only on the server)
+/public/uploads
+/storage/app/public/uploads
+/storage/app/public/**
+!/storage/app/public/.gitignore
+/storage/app/INSTALLED
 /storage/*.key
 /storage/pail
 /vendor
 .env
 .env.backup
 .env.production
+.env.local
 .phpactor.json
 .phpunit.result.cache
 Homestead.json
@@ -21,3 +28,12 @@ yarn-error.log
 /.nova
 /.vscode
 /.zed
+
+# Keep tracked (DO commit / DO deploy from git — do not delete on server by hand):
+#   public/.htaccess
+#   public/index.php
+#
+# Keep on server only (NEVER wipe on Hostinger deploy):
+#   .env
+#   storage/app/public/uploads/**
+#   storage/logs/**
