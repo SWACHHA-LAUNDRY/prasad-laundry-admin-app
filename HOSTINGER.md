@@ -46,7 +46,15 @@ QUEUE_CONNECTION=database
 FILESYSTEM_DISK=public
 ```
 
-4. SSH (once):
+4. Create tables (pick one):
+
+**A) No SSH — web installer**
+1. In `.env` set a secret, e.g. `INSTALL_TOKEN=my-long-random-secret`
+2. Open `https://api.yourdomain.com/install`
+3. Paste the same token → click **Create tables & seed**
+4. Page locks after success (`storage/app/INSTALLED`). Remove `INSTALL_TOKEN` from `.env` when done.
+
+**B) SSH (once):**
 
 ```bash
 php artisan key:generate
@@ -55,7 +63,7 @@ php artisan db:seed --force
 php artisan storage:link
 ```
 
-Tables are **not** auto-created — `migrate` is required.
+Tables are **not** auto-created — run installer or `migrate` once.
 
 5. Cron every minute: `php /home/USER/path/to/artisan schedule:run`
 
