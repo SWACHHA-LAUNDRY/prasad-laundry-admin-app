@@ -190,7 +190,7 @@ class AdminApiController extends Controller
     public function orders()
     {
         return response()->json([
-            'data' => Order::with(['client.user', 'rider'])->latest()->paginate(30),
+            'data' => Order::with(['client.user', 'rider'])->latest()->get(),
             'riders' => User::where('role', 'rider')->where('is_active', true)->get(['id', 'name', 'email', 'phone']),
             'statuses' => Order::STATUSES,
         ]);
@@ -424,8 +424,8 @@ class AdminApiController extends Controller
     public function accounts()
     {
         return response()->json([
-            'ledgers' => ClientLedger::with('client.user')->latest()->limit(100)->get(),
-            'invoices' => Invoice::with('order')->latest()->limit(50)->get(),
+            'ledgers' => ClientLedger::with('client.user')->latest()->get(),
+            'invoices' => Invoice::with('order')->latest()->get(),
         ]);
     }
 
