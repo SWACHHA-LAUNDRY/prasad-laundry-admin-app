@@ -7,9 +7,11 @@ use App\Models\Item;
 use App\Models\Rate;
 use App\Models\Service;
 use App\Models\SystemSetting;
+use App\Services\BrandFavicon;
 use App\Support\Money;
 use App\Support\WebsiteContent;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 
 class CatalogController extends Controller
 {
@@ -63,6 +65,17 @@ class CatalogController extends Controller
         return response()->json($rates);
     }
 
+    public function favicon(BrandFavicon $favicon): Response
+    {
+        $payload = $favicon->payload();
+        abort_unless($payload, 404);
+
+        return response($payload['bytes'], 200, [
+            'Content-Type' => $payload['mime'],
+            'Cache-Control' => 'no-cache, must-revalidate',
+        ]);
+    }
+
     public function settings()
     {
         $site = WebsiteContent::all();
@@ -81,7 +94,7 @@ class CatalogController extends Controller
                 ],
                 'logo_light' => $site['brand_logo_light'] ?: null,
                 'logo_dark' => $site['brand_logo_dark'] ?: null,
-                'favicon' => $site['brand_favicon'] ?: null,
+                'favicon' => app(BrandFavicon::class)->publicUrl(),
             ],
             'app' => [
                 'min_version' => $site['app_min_version'] ?: '1.0.0',

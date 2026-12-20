@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\BrandFavicon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -35,6 +36,12 @@ class MediaController extends Controller
 
         $name = $purpose . '/' . now()->format('Y/m') . '/' . Str::uuid() . '.' . $ext;
         $path = $file->storeAs('uploads', $name, 'public');
+        if ($purpose === 'brand_favicon') {
+            $converted = app(BrandFavicon::class)->convertStoredUpload($path);
+            if ($converted) {
+                $path = $converted;
+            }
+        }
         $relative = Storage::disk('public')->url($path);
         $absolute = str_starts_with($relative, 'http')
             ? $relative
@@ -44,8 +51,8 @@ class MediaController extends Controller
             'url' => $absolute,
             'path' => $path,
             'purpose' => $purpose,
-            'size' => $file->getSize(),
-            'mime' => $file->getMimeType(),
+            'size' => Storage::disk('public')->size($path),
+            'mime' => Storage::disk('public')->mimeType($path) ?: $file->getMimeType(),
         ], 201);
     }
 }

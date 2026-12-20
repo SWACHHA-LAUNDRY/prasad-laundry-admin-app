@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\Route;
 Route::prefix('v1')->group(function () {
     Route::get('/health', HealthController::class);
     Route::get('/settings/public', [CatalogController::class, 'settings']);
+    Route::get('/brand/favicon', [CatalogController::class, 'favicon']);
     Route::get('/services', [CatalogController::class, 'services']);
     Route::get('/items', [CatalogController::class, 'items']);
     Route::get('/rates', [CatalogController::class, 'rates']);
