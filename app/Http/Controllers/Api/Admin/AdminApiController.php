@@ -189,8 +189,15 @@ class AdminApiController extends Controller
 
     public function orders()
     {
+        $orders = Order::with(['client.user', 'rider', 'tags'])->withCount('tags')->latest()->get();
+        foreach ($orders as $order) {
+            if ($order->tags_count === 0) {
+                app(\App\Services\OrderTagService::class)->ensureTags($order);
+            }
+        }
+
         return response()->json([
-            'data' => Order::with(['client.user', 'rider'])->latest()->get(),
+            'data' => Order::with(['client.user', 'rider', 'tags'])->withCount('tags')->latest()->get(),
             'riders' => User::where('role', 'rider')->where('is_active', true)->get(['id', 'name', 'email', 'phone']),
             'statuses' => Order::STATUSES,
         ]);
@@ -242,22 +249,123 @@ class AdminApiController extends Controller
         }
 
         return response()->json([
-            'data' => $order->fresh(['client.user', 'rider']),
+            'data' => $order->fresh(['client.user', 'rider', 'tags']),
             'message' => 'Order updated',
         ]);
     }
 
     public function plant()
     {
-        return response()->json([
-            'queues' => [
-                'washing' => Order::with('client.user')->whereIn('status', ['RECEIVED_AT_FACILITY', 'IN_PROCESSING'])->get(),
-                'dry_cleaning' => Order::with('client.user')->where('status', 'IN_PROCESSING')->get(),
-                'ironing' => Order::with('client.user')->where('status', 'IN_PROCESSING')->get(),
-                'packing' => Order::with('client.user')->whereIn('status', ['IN_PROCESSING', 'RECEIVED_AT_FACILITY'])->get(),
+        $columns = [
+            [
+                'key' => 'received',
+                'label' => 'Received · not picked',
+                'hint' => 'New orders waiting for pickup',
+                'statuses' => ['ORDER_PLACED', 'RIDER_ASSIGNED', 'OUT_FOR_PICKUP'],
+                'next_status' => 'PICKED_UP',
+                'next_label' => 'Mark picked',
             ],
+            [
+                'key' => 'picked',
+                'label' => 'Picked up',
+                'hint' => 'Clothes collected from client',
+                'statuses' => ['PICKED_UP'],
+                'next_status' => 'RECEIVED_AT_FACILITY',
+                'next_label' => 'Received at shop',
+            ],
+            [
+                'key' => 'shop',
+                'label' => 'Received at shop',
+                'hint' => 'Ready for tagging and wash',
+                'statuses' => ['RECEIVED_AT_FACILITY'],
+                'next_status' => 'IN_PROCESSING',
+                'next_label' => 'Start processing',
+            ],
+            [
+                'key' => 'processing',
+                'label' => 'Processing',
+                'hint' => 'Wash, dry clean, iron',
+                'statuses' => ['IN_PROCESSING'],
+                'next_status' => 'PACKED_AND_INVOICED',
+                'next_label' => 'Mark processed',
+            ],
+            [
+                'key' => 'packed',
+                'label' => 'Processed',
+                'hint' => 'Packed and ready to send',
+                'statuses' => ['PACKED_AND_INVOICED'],
+                'next_status' => 'OUT_FOR_DELIVERY',
+                'next_label' => 'Out for delivery',
+            ],
+            [
+                'key' => 'delivery',
+                'label' => 'Out for delivery',
+                'hint' => 'On the way back to client',
+                'statuses' => ['OUT_FOR_DELIVERY'],
+                'next_status' => 'DELIVERED',
+                'next_label' => 'Mark delivered',
+            ],
+        ];
+
+        $orders = Order::with(['client.user', 'tags'])->withCount('tags')
+            ->whereNotIn('status', ['DELIVERED'])
+            ->latest()
+            ->get();
+
+        foreach ($orders as $order) {
+            if ($order->tags_count === 0) {
+                app(\App\Services\OrderTagService::class)->ensureTags($order);
+            }
+        }
+
+        $orders = Order::with(['client.user', 'tags'])->withCount('tags')
+            ->whereNotIn('status', ['DELIVERED'])
+            ->latest()
+            ->get();
+
+        $queues = [];
+        foreach ($columns as $column) {
+            $queues[$column['key']] = $orders->whereIn('status', $column['statuses'])->values();
+        }
+
+        return response()->json([
+            'columns' => $columns,
+            'queues' => $queues,
             'statuses' => Order::STATUSES,
         ]);
+    }
+
+    public function sticker(Order $order)
+    {
+        $order = app(\App\Services\OrderTagService::class)->ensureTags($order);
+
+        return response()->json([
+            'order' => [
+                'id' => $order->id,
+                'order_number' => $order->order_number,
+                'status' => $order->status,
+                'booking_mode' => $order->booking_mode,
+                'approx_quantity' => $order->approx_quantity,
+                'care_instructions' => $order->care_instructions,
+            ],
+            'client' => [
+                'id' => $order->client?->id,
+                'client_code' => $order->client?->client_code,
+                'client_type' => $order->client?->client_type,
+                'company_name' => $order->client?->company_name,
+                'name' => $order->client?->user?->name,
+                'phone' => $order->client?->user?->phone,
+            ],
+            'tags' => $order->tags,
+            'tag_count' => $order->tags->count(),
+        ]);
+    }
+
+    public function markStickerPrinted(Order $order)
+    {
+        app(\App\Services\OrderTagService::class)->markPrinted($order);
+
+        return response()->json(['message' => 'Stickers marked printed']);
     }
 
     public function movePlant(Request $request, Order $order)
@@ -304,7 +412,10 @@ class AdminApiController extends Controller
             'changed_by' => $request->user()->id,
         ]);
 
-        return response()->json(['data' => $order->fresh('client.user'), 'message' => 'Queue updated']);
+        $fresh = $order->fresh(['client.user', 'tags']);
+        app(\App\Services\OrderTagService::class)->ensureTags($fresh);
+
+        return response()->json(['data' => $fresh->fresh(['client.user', 'tags']), 'message' => 'Queue updated']);
     }
 
     public function employees()

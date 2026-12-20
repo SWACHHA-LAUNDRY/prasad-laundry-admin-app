@@ -138,7 +138,7 @@ class InstallController extends Controller
 
             return response()->view('install', [
                 'status' => $this->status(),
-                'message' => "Install complete.\n\n{$migrateOut}\n{$seedOut}\n{$linkOut}\nDefault admin: admin@swachha.local / password",
+                'message' => "Install complete.\n\n{$migrateOut}\n{$seedOut}\n{$linkOut}\nDefault admin: admin@swachhalaundry.com / password",
                 'error' => null,
                 'token' => '',
             ]);

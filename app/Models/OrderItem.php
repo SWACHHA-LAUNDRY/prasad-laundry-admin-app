@@ -25,4 +25,9 @@ class OrderItem extends Model
     {
         return $this->belongsTo(Service::class);
     }
+
+    public function unit()
+    {
+        return $this->belongsTo(Unit::class);
+    }
 }

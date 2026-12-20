@@ -71,6 +71,8 @@ Route::prefix('v1')->group(function () {
             Route::patch('/orders/{order}', [$admin, 'updateOrder']);
             Route::get('/plant', [$admin, 'plant']);
             Route::post('/plant/{order}/move', [$admin, 'movePlant']);
+            Route::get('/orders/{order}/sticker', [$admin, 'sticker']);
+            Route::post('/orders/{order}/sticker/printed', [$admin, 'markStickerPrinted']);
             Route::get('/employees', [$admin, 'employees']);
             Route::post('/employees', [$admin, 'storeEmployee']);
             Route::get('/labour/sheet', [$admin, 'labourSheet']);

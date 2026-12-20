@@ -47,10 +47,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup84.ps1
 
 ## Seeded logins (password: `password`)
 
-- `admin@swachha.local` — Admin
-- `operator@swachha.local` — Floor operator
-- `client@swachha.local` — Client app
-- `rider@swachha.local` — Rider run sheet
+- `admin@swachhalaundry.com` — Admin
+- `operator@swachhalaundry.com` — Floor operator
+- `client@swachhalaundry.com` — Client app
+- `rider@swachhalaundry.com` — Rider run sheet
 
 ## Hostinger
 

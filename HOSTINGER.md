@@ -164,6 +164,6 @@ Do **not** deploy old `prasad-laundry-client-app` / `prasad-laundry-rider-app`.
 
 | Role | Email | Password |
 |------|-------|----------|
-| Admin | admin@swachha.local | password |
-| Rider | rider@swachha.local | password |
-| Client | client@swachha.local | password |
+| Admin | admin@swachhalaundry.com | password |
+| Rider | rider@swachhalaundry.com | password |
+| Client | client@swachhalaundry.com | password |

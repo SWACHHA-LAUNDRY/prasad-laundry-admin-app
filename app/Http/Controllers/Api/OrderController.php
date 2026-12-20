@@ -110,7 +110,9 @@ class OrderController extends Controller
                 $order->items()->create($line);
             }
 
-            return $order->load(['items.item', 'items.service', 'address']);
+            app(\App\Services\OrderTagService::class)->ensureTags($order);
+
+            return $order->load(['items.item', 'items.service', 'address', 'tags', 'client']);
         });
 
         return response()->json([

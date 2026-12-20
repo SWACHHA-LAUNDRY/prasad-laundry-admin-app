@@ -116,7 +116,7 @@
         <form method="POST" action="{{ route('admin.login.submit') }}">
             @csrf
             <label for="email">Email</label>
-            <input id="email" type="email" name="email" value="{{ old('email', 'admin@swachha.local') }}" required autofocus>
+            <input id="email" type="email" name="email" value="{{ old('email', 'admin@swachhalaundry.com') }}" required autofocus>
             <label for="password">Password</label>
             <input id="password" type="password" name="password" value="password" required>
             <button type="submit">Sign in to Admin</button>

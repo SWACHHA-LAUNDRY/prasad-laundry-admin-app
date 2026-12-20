@@ -10,6 +10,7 @@ use App\Models\MenuMain;
 use App\Models\MenuRolegroup;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Services\OrderTagService;
 use App\Models\Rate;
 use App\Models\Service;
 use App\Models\SystemSetting;
@@ -36,8 +37,20 @@ class DatabaseSeeder extends Seeder
         SystemSetting::setValue('company_bank_branch', '');
         \App\Support\WebsiteContent::seedDefaults();
 
+        $emailMap = [
+            'admin@swachha.local' => 'admin@swachhalaundry.com',
+            'operator@swachha.local' => 'operator@swachhalaundry.com',
+            'rider@swachha.local' => 'rider@swachhalaundry.com',
+            'client@swachha.local' => 'client@swachhalaundry.com',
+        ];
+        foreach ($emailMap as $old => $new) {
+            if (! User::query()->where('email', $new)->exists()) {
+                User::query()->where('email', $old)->update(['email' => $new]);
+            }
+        }
+
         User::query()->updateOrCreate(
-            ['email' => 'admin@swachha.local'],
+            ['email' => 'admin@swachhalaundry.com'],
             [
                 'name' => 'Super Admin',
                 'password' => 'password',
@@ -48,7 +61,7 @@ class DatabaseSeeder extends Seeder
         );
 
         User::query()->updateOrCreate(
-            ['email' => 'operator@swachha.local'],
+            ['email' => 'operator@swachhalaundry.com'],
             [
                 'name' => 'Floor Operator',
                 'password' => 'password',
@@ -59,7 +72,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $rider = User::query()->updateOrCreate(
-            ['email' => 'rider@swachha.local'],
+            ['email' => 'rider@swachhalaundry.com'],
             [
                 'name' => 'Primary Rider',
                 'password' => 'password',
@@ -70,7 +83,7 @@ class DatabaseSeeder extends Seeder
         );
 
         $clientUser = User::query()->updateOrCreate(
-            ['email' => 'client@swachha.local'],
+            ['email' => 'client@swachhalaundry.com'],
             [
                 'name' => 'Demo Client',
                 'password' => 'password',
@@ -87,6 +100,42 @@ class DatabaseSeeder extends Seeder
                 'client_type' => 'retail',
                 'preferred_payment_mode' => 'UPI_QR',
                 'billing_frequency' => 'per_order',
+            ]
+        );
+        if (empty($client->client_code)) {
+            $client->update(['client_code' => Client::nextCode()]);
+        }
+
+        $commercialUser = User::query()->updateOrCreate(
+            ['email' => 'hotel@swachhalaundry.com'],
+            [
+                'name' => 'Lotus Hotel',
+                'password' => 'password',
+                'role' => 'client',
+                'phone' => '9555555555',
+                'phone_verified_at' => now(),
+                'is_active' => true,
+            ]
+        );
+        $commercial = Client::query()->updateOrCreate(
+            ['user_id' => $commercialUser->id],
+            [
+                'client_type' => 'commercial',
+                'company_name' => 'Lotus Hotel',
+                'preferred_payment_mode' => 'CREDIT',
+                'billing_frequency' => 'monthly',
+            ]
+        );
+        if (empty($commercial->client_code)) {
+            $commercial->update(['client_code' => Client::nextCode()]);
+        }
+        ClientAddress::query()->updateOrCreate(
+            ['client_id' => $commercial->id, 'label' => 'Hotel'],
+            [
+                'address_line' => '88 Baner Road, Lotus Hotel Laundry Dock',
+                'city' => 'Pune',
+                'pin_code' => '411045',
+                'is_default' => true,
             ]
         );
 
@@ -139,6 +188,11 @@ class DatabaseSeeder extends Seeder
             MenuRolegroup::query()->updateOrCreate(['role_key' => $g['role_key']], $g + ['is_active' => true]);
         }
 
+        MenuMain::query()->where('menu_controller', 'admin.plant')->update([
+            'menu_name' => 'Floor board',
+            'menu_remark' => 'Floor board',
+        ]);
+
         $menus = [
             ['menu_name' => 'Dashboard', 'menu_controller' => 'admin.dashboard', 'menu_icon' => 'home', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 1],
             ['menu_name' => 'Masters', 'menu_controller' => null, 'menu_icon' => 'layers', 'menu_level' => 0, 'is_dropdown' => true, 'menu_position' => 2],
@@ -148,7 +202,7 @@ class DatabaseSeeder extends Seeder
             ['menu_name' => 'Rates', 'menu_controller' => 'admin.rates', 'menu_icon' => 'indian-rupee', 'menu_level' => 1, 'is_dropdown' => false, 'menu_position' => 4, 'parent' => 'Masters'],
             ['menu_name' => 'Clients', 'menu_controller' => 'admin.clients', 'menu_icon' => 'users', 'menu_level' => 1, 'is_dropdown' => false, 'menu_position' => 5, 'parent' => 'Masters'],
             ['menu_name' => 'Orders', 'menu_controller' => 'admin.orders', 'menu_icon' => 'package', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 3],
-            ['menu_name' => 'Plant Queues', 'menu_controller' => 'admin.plant', 'menu_icon' => 'factory', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 4],
+            ['menu_name' => 'Floor board', 'menu_controller' => 'admin.plant', 'menu_icon' => 'factory', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 4],
             ['menu_name' => 'Labour & Pay', 'menu_controller' => null, 'menu_icon' => 'wallet', 'menu_level' => 0, 'is_dropdown' => true, 'menu_position' => 5],
             ['menu_name' => 'Employees', 'menu_controller' => 'admin.employees', 'menu_icon' => 'user-cog', 'menu_level' => 1, 'is_dropdown' => false, 'menu_position' => 1, 'parent' => 'Labour & Pay'],
             ['menu_name' => 'Daily Labour Sheet', 'menu_controller' => 'admin.labour.sheet', 'menu_icon' => 'calendar', 'menu_level' => 1, 'is_dropdown' => false, 'menu_position' => 2, 'parent' => 'Labour & Pay'],
@@ -319,5 +373,10 @@ class DatabaseSeeder extends Seeder
                 'zone' => 'Pune Central',
             ]
         );
+
+        $tagger = app(OrderTagService::class);
+        foreach (Order::query()->with(['client', 'items.item', 'items.unit', 'tags'])->get() as $order) {
+            $tagger->ensureTags($order);
+        }
     }
 }

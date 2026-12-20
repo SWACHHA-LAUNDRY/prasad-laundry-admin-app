@@ -51,6 +51,11 @@ class Order extends Model
         return $this->hasMany(OrderItem::class);
     }
 
+    public function tags()
+    {
+        return $this->hasMany(OrderTag::class)->orderBy('piece_no');
+    }
+
     public function invoice()
     {
         return $this->hasOne(Invoice::class);

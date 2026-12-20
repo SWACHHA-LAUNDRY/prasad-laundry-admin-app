@@ -39,7 +39,7 @@ class WebsiteContent
             'site_step_2' => 'We collect, clean, and care for your clothes',
             'site_step_3' => 'Fresh clothes delivered to your door',
             'site_phone' => '',
-            'site_email' => 'hello@swachha.local',
+            'site_email' => 'hello@swachhalaundry.com',
             'site_address' => '',
             'site_hours' => 'Mon–Sat · 9:00 AM – 7:00 PM',
             'site_cta_label' => 'Book a pickup',

@@ -7,11 +7,33 @@ use Illuminate\Database\Eloquent\Model;
 class Client extends Model
 {
     protected $fillable = [
-        'user_id', 'client_type', 'company_name', 'gstin', 'pan',
+        'user_id', 'client_code', 'client_type', 'company_name', 'gstin', 'pan',
         'credit_limit', 'billing_frequency', 'preferred_payment_mode',
     ];
 
     protected $casts = ['credit_limit' => 'decimal:2'];
+
+    protected static function booted(): void
+    {
+        static::creating(function (Client $client) {
+            if (empty($client->client_code)) {
+                $client->client_code = static::nextCode();
+            }
+        });
+    }
+
+    public static function nextCode(): string
+    {
+        $max = 1000;
+        foreach (static::query()->whereNotNull('client_code')->pluck('client_code') as $code) {
+            $numeric = (int) $code;
+            if ($numeric > $max) {
+                $max = $numeric;
+            }
+        }
+
+        return (string) ($max + 1);
+    }
 
     public function user()
     {
