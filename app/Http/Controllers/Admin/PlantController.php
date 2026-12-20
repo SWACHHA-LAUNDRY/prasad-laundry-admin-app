@@ -3,8 +3,6 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\ClientLedger;
-use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\PlantQueueLog;
 use Illuminate\Http\Request;
@@ -38,25 +36,8 @@ class PlantController extends Controller
         }
         $order->save();
 
-        if ($order->status === 'PACKED_AND_INVOICED' && !$order->invoice) {
-            Invoice::create([
-                'order_id' => $order->id,
-                'invoice_number' => 'INV-' . $order->order_number,
-                'taxable_amount' => $order->subtotal,
-                'cgst_amount' => round($order->subtotal * 0.09, 2),
-                'sgst_amount' => round($order->subtotal * 0.09, 2),
-                'igst_amount' => 0,
-                'total_amount' => $order->total_amount,
-            ]);
-            $bal = ClientLedger::where('client_id', $order->client_id)->latest('id')->value('balance') ?? 0;
-            ClientLedger::create([
-                'client_id' => $order->client_id,
-                'order_id' => $order->id,
-                'transaction_type' => 'debit',
-                'amount' => $order->total_amount,
-                'balance' => $bal + $order->total_amount,
-                'notes' => 'Packed & invoiced',
-            ]);
+        if ($order->status === 'PACKED_AND_INVOICED') {
+            app(\App\Services\InvoiceDocument::class)->issue($order);
         }
 
         PlantQueueLog::create([

@@ -201,6 +201,7 @@ class DatabaseSeeder extends Seeder
             ['menu_name' => 'Services', 'menu_controller' => 'admin.services', 'menu_icon' => 'sparkles', 'menu_level' => 1, 'is_dropdown' => false, 'menu_position' => 3, 'parent' => 'Masters'],
             ['menu_name' => 'Rates', 'menu_controller' => 'admin.rates', 'menu_icon' => 'indian-rupee', 'menu_level' => 1, 'is_dropdown' => false, 'menu_position' => 4, 'parent' => 'Masters'],
             ['menu_name' => 'Clients', 'menu_controller' => 'admin.clients', 'menu_icon' => 'users', 'menu_level' => 1, 'is_dropdown' => false, 'menu_position' => 5, 'parent' => 'Masters'],
+            ['menu_name' => 'Users', 'menu_controller' => 'admin.users', 'menu_icon' => 'users', 'menu_level' => 1, 'is_dropdown' => false, 'menu_position' => 6, 'parent' => 'Masters'],
             ['menu_name' => 'Orders', 'menu_controller' => 'admin.orders', 'menu_icon' => 'package', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 3],
             ['menu_name' => 'Floor board', 'menu_controller' => 'admin.plant', 'menu_icon' => 'factory', 'menu_level' => 0, 'is_dropdown' => false, 'menu_position' => 4],
             ['menu_name' => 'Labour & Pay', 'menu_controller' => null, 'menu_icon' => 'wallet', 'menu_level' => 0, 'is_dropdown' => true, 'menu_position' => 5],
@@ -298,18 +299,21 @@ class DatabaseSeeder extends Seeder
                     ['item_id' => $item->id, 'service_id' => $svc->id],
                     ['is_allowed' => true, 'created_at' => now(), 'updated_at' => now()]
                 );
-                Rate::query()->updateOrCreate(
-                    [
-                        'item_id' => $item->id,
-                        'service_id' => $svc->id,
-                        'client_type' => 'retail',
-                        'unit_id' => $i['unit_id'],
-                    ],
-                    [
-                        'base_price' => $i['price'] + ($svc->code === 'DRY_CLEAN' ? 40 : 0),
-                        'is_active' => true,
-                    ]
-                );
+                $price = $i['price'] + ($svc->code === 'DRY_CLEAN' ? 40 : 0);
+                foreach (['retail', 'commercial'] as $clientType) {
+                    Rate::query()->updateOrCreate(
+                        [
+                            'item_id' => $item->id,
+                            'service_id' => $svc->id,
+                            'client_type' => $clientType,
+                            'unit_id' => $i['unit_id'],
+                        ],
+                        [
+                            'base_price' => $price,
+                            'is_active' => true,
+                        ]
+                    );
+                }
             }
         }
 

@@ -25,7 +25,10 @@ class OrderTagService
             $order->piece_confirmed_at = now();
             $order->save();
 
-            return $this->syncTags($order);
+            $synced = $this->syncTags($order);
+            app(OrderPricing::class)->ensurePriced($synced);
+
+            return $synced->fresh(['tags', 'client.user', 'items.item', 'items.service']);
         });
     }
 

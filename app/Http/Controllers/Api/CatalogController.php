@@ -34,10 +34,17 @@ class CatalogController extends Controller
     public function rates(Request $request)
     {
         $clientType = $request->get('client_type', 'retail');
-        $rates = Rate::query()
+        $query = Rate::query()
             ->with(['item', 'service', 'unit'])
             ->where('is_active', true)
-            ->where('client_type', $clientType)
+            ->where('client_type', $clientType);
+        if ($clientType !== 'retail' && ! (clone $query)->exists()) {
+            $query = Rate::query()
+                ->with(['item', 'service', 'unit'])
+                ->where('is_active', true)
+                ->where('client_type', 'retail');
+        }
+        $rates = $query
             ->get()
             ->map(function (Rate $rate) {
                 return [

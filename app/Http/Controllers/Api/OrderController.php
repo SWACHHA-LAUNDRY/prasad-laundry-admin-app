@@ -3,12 +3,9 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\ClientLedger;
-use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\PlantQueueLog;
 use App\Models\Rate;
-use App\Models\User;
 use App\Support\Money;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -34,6 +31,10 @@ class OrderController extends Controller
     public function show(Request $request, Order $order)
     {
         $this->authorizeOrder($request, $order);
+        if ($order->invoice && $order->payment_status !== 'paid') {
+            app(\App\Services\InvoiceDocument::class)->syncOrder($order);
+            $order->refresh();
+        }
 
         return response()->json($order->load(['items.item', 'items.service', 'address', 'invoice', 'payments', 'client.user', 'rider']));
     }
@@ -50,6 +51,7 @@ class OrderController extends Controller
             'pickup_slot' => 'nullable|date',
             'approx_quantity' => 'nullable|string|max:120',
             'care_instructions' => 'nullable|string',
+            'identification_tag' => 'nullable|string|max:80',
             'payment_mode' => 'nullable|string',
             'items' => 'nullable|array',
             'items.*.item_id' => 'required_with:items|exists:items,id',
@@ -68,7 +70,13 @@ class OrderController extends Controller
                         ->where('service_id', $line['service_id'])
                         ->where('client_type', $client->client_type)
                         ->where('is_active', true)
-                        ->first();
+                        ->first()
+                        ?: Rate::query()
+                            ->where('item_id', $line['item_id'])
+                            ->where('service_id', $line['service_id'])
+                            ->where('client_type', 'retail')
+                            ->where('is_active', true)
+                            ->first();
 
                     $unitPrice = $rate?->base_price ?? 0;
                     $total = round($unitPrice * $line['quantity'], 2);
@@ -87,18 +95,17 @@ class OrderController extends Controller
             $tax = round($subtotal * 0.18, 2);
             $total = round($subtotal + $tax, 2);
 
-            $rider = User::query()->where('role', 'rider')->where('is_active', true)->orderBy('id')->first();
-
             $order = Order::create([
                 'order_number' => 'ORD-' . now()->format('ymd') . '-' . Str::upper(Str::random(4)),
                 'client_id' => $client->id,
-                'rider_id' => $rider?->id,
+                'rider_id' => null,
                 'address_id' => $data['address_id'] ?? null,
-                'status' => $rider ? 'RIDER_ASSIGNED' : 'ORDER_PLACED',
+                'status' => 'ORDER_PLACED',
                 'booking_mode' => $data['booking_mode'],
                 'pickup_slot' => $data['pickup_slot'] ?? null,
                 'approx_quantity' => $data['approx_quantity'] ?? null,
                 'care_instructions' => $data['care_instructions'] ?? null,
+                'identification_tag' => $data['identification_tag'] ?? null,
                 'subtotal' => $subtotal,
                 'tax_amount' => $tax,
                 'total_amount' => $total,
@@ -130,8 +137,20 @@ class OrderController extends Controller
         ]);
 
         abort_unless(in_array($data['status'], Order::STATUSES, true), 422, 'Invalid status');
+        $this->authorizeOrder($request, $order);
+        if ($request->user()->role === 'rider') {
+            abort_unless(
+                \App\Models\RiderShift::query()->where('rider_id', $request->user()->id)->whereNull('ended_at')->exists(),
+                422,
+                'Start your run before collecting or delivering.',
+            );
+        }
+        $this->assertRiderStatusMove($request, $order, $data['status']);
 
         $from = $order->status;
+        if ($data['status'] !== $from) {
+            app(\App\Services\PlantFlow::class)->assertMove($order, $data['status']);
+        }
         $order->status = $data['status'];
 
         if (! empty($data['piece_count'])) {
@@ -147,30 +166,9 @@ class OrderController extends Controller
             $order->weight_photo_url = $data['weight_photo_url'];
         }
 
-        if ($data['status'] === 'PACKED_AND_INVOICED' && !$order->invoice) {
-            $taxable = $order->subtotal;
-            $cgst = round($taxable * 0.09, 2);
-            $sgst = round($taxable * 0.09, 2);
-            Invoice::create([
-                'order_id' => $order->id,
-                'invoice_number' => 'INV-' . $order->order_number,
-                'taxable_amount' => $taxable,
-                'cgst_amount' => $cgst,
-                'sgst_amount' => $sgst,
-                'igst_amount' => 0,
-                'total_amount' => $order->total_amount,
-            ]);
-
-            $lastBalance = ClientLedger::query()->where('client_id', $order->client_id)->latest('id')->value('balance') ?? 0;
-            ClientLedger::create([
-                'client_id' => $order->client_id,
-                'order_id' => $order->id,
-                'transaction_type' => 'debit',
-                'amount' => $order->total_amount,
-                'payment_mode' => $order->payment_mode,
-                'balance' => $lastBalance + $order->total_amount,
-                'notes' => 'Invoice generated',
-            ]);
+        if ($data['status'] === 'PACKED_AND_INVOICED') {
+            app(\App\Services\InvoiceDocument::class)->issue($order, 'Invoice generated');
+            $order->refresh();
         }
 
         $order->save();
@@ -185,6 +183,23 @@ class OrderController extends Controller
         ]);
 
         return response()->json($order->fresh()->load(['invoice', 'items']));
+    }
+
+    protected function assertRiderStatusMove(Request $request, Order $order, string $to): void
+    {
+        if ($request->user()->role !== 'rider' || $to === $order->status) {
+            return;
+        }
+
+        if ($to === 'OUT_FOR_DELIVERY') {
+            abort(422, 'Laundry dispatches the order. Confirm the pieces at the laundry before delivery.');
+        }
+        if ($to === 'DELIVERED') {
+            abort_unless($order->laundry_collected_at, 422, 'Confirm the pieces collected from the laundry before marking delivered.');
+        }
+        if ($to === 'RECEIVED_AT_FACILITY') {
+            abort(422, 'Hand the collected order over at the laundry and confirm the pieces.');
+        }
     }
 
     protected function authorizeOrder(Request $request, Order $order): void

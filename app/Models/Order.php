@@ -21,14 +21,22 @@ class Order extends Model
     protected $fillable = [
         'order_number', 'client_id', 'rider_id', 'address_id', 'status', 'booking_mode',
         'pickup_slot', 'approx_quantity', 'confirmed_piece_count', 'piece_confirmed_by',
-        'piece_confirmed_role', 'piece_confirmed_at', 'care_instructions', 'subtotal', 'tax_amount',
+        'piece_confirmed_role', 'piece_confirmed_at', 'care_instructions', 'identification_tag',
+        'collection_mode', 'collection_notes', 'collection_items',
+        'laundry_collected_at', 'laundry_collected_pieces', 'laundry_handed_at', 'laundry_handed_pieces',
+        'subtotal', 'tax_amount',
         'total_amount', 'payment_status', 'payment_mode', 'weight_photo_url', 'zone',
     ];
 
     protected $casts = [
         'pickup_slot' => 'datetime',
         'piece_confirmed_at' => 'datetime',
+        'laundry_collected_at' => 'datetime',
+        'laundry_handed_at' => 'datetime',
         'confirmed_piece_count' => 'integer',
+        'laundry_collected_pieces' => 'integer',
+        'laundry_handed_pieces' => 'integer',
+        'collection_items' => 'array',
         'subtotal' => 'decimal:2',
         'tax_amount' => 'decimal:2',
         'total_amount' => 'decimal:2',

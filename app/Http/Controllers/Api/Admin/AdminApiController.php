@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Client;
+use App\Models\ClientAddress;
 use App\Models\ClientLedger;
 use App\Models\Employee;
 use App\Models\EmployeeAdvance;
@@ -20,6 +21,7 @@ use App\Models\PlantQueueLog;
 use App\Models\Rate;
 use App\Models\RateAuditLog;
 use App\Models\RiderCashSettlement;
+use App\Models\RiderShift;
 use App\Models\Service;
 use App\Models\SystemSetting;
 use App\Models\Unit;
@@ -27,6 +29,7 @@ use App\Models\User;
 use App\Support\Money;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class AdminApiController extends Controller
 {
@@ -156,6 +159,55 @@ class AdminApiController extends Controller
         return response()->json(['data' => Client::with('user')->latest()->get()]);
     }
 
+    public function users()
+    {
+        $users = User::query()
+            ->with('clientProfile:id,user_id,client_code,client_type,company_name')
+            ->orderBy('role')
+            ->orderBy('name')
+            ->get()
+            ->map(fn (User $user) => $this->userPayload($user));
+
+        return response()->json(['data' => $users]);
+    }
+
+    public function updateUserEmail(Request $request, User $user)
+    {
+        $data = $request->validate([
+            'email' => ['required', 'email', 'max:190', Rule::unique('users', 'email')->ignore($user->id)],
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $previous = $user->email;
+
+        if ($previous !== $email) {
+            $user->email = $email;
+            $user->email_verified_at = null;
+            $user->save();
+            DB::table('password_reset_tokens')->where('email', $previous)->delete();
+        }
+
+        return response()->json([
+            'data' => $this->userPayload($user->fresh('clientProfile')),
+            'message' => 'Email updated. This user signs in with the new email.',
+        ]);
+    }
+
+    private function userPayload(User $user): array
+    {
+        return [
+            'id' => $user->id,
+            'name' => $user->name,
+            'email' => $user->email,
+            'phone' => $user->phone,
+            'role' => $user->role,
+            'is_active' => (bool) $user->is_active,
+            'client_code' => $user->clientProfile?->client_code,
+            'client_type' => $user->clientProfile?->client_type,
+            'company_name' => $user->clientProfile?->company_name,
+        ];
+    }
+
     public function storeClient(Request $request)
     {
         $data = $request->validate([
@@ -192,10 +244,137 @@ class AdminApiController extends Controller
     public function orders()
     {
         return response()->json([
-            'data' => Order::with(['client.user', 'rider', 'tags', 'items.service'])->withCount('tags')->latest()->get(),
+            'data' => Order::with(['client.user', 'client.addresses', 'address', 'rider', 'tags', 'items.service'])->withCount('tags')->latest()->get(),
             'riders' => User::where('role', 'rider')->where('is_active', true)->get(['id', 'name', 'email', 'phone']),
+            'clients' => Client::with('user:id,name,phone')->orderBy('client_code')->get(['id', 'user_id', 'client_code', 'client_type', 'company_name']),
             'statuses' => Order::STATUSES,
         ]);
+    }
+
+    public function storePhonePickup(Request $request)
+    {
+        $data = $request->validate([
+            'client_id' => 'nullable|exists:clients,id',
+            'name' => 'required_without:client_id|nullable|string|max:120',
+            'phone' => 'required|string|max:20',
+            'client_type' => 'nullable|in:retail,commercial',
+            'company_name' => 'nullable|string|max:120',
+            'address_line' => 'required|string|max:255',
+            'city' => 'nullable|string|max:80',
+            'pin_code' => 'nullable|string|max:12',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
+            'approx_quantity' => 'nullable|string|max:120',
+            'identification_tag' => 'nullable|string|max:80',
+            'notes' => 'nullable|string|max:500',
+            'rider_id' => 'nullable|exists:users,id',
+        ]);
+
+        $order = DB::transaction(function () use ($data, $request) {
+            $client = null;
+            if (! empty($data['client_id'])) {
+                $client = Client::with('user')->findOrFail($data['client_id']);
+            } else {
+                $user = User::query()->where('role', 'client')->where('phone', $data['phone'])->first();
+                $client = $user?->clientProfile;
+            }
+
+            if (! $client) {
+                $digits = preg_replace('/\D+/', '', $data['phone']) ?: 'client';
+                $user = User::create([
+                    'name' => $data['name'] ?: 'Phone client',
+                    'email' => 'phone.'.$digits.'.'.now()->format('ymdHis').'@swachha.local',
+                    'phone' => $data['phone'],
+                    'password' => 'password',
+                    'role' => 'client',
+                    'is_active' => true,
+                ]);
+                $client = Client::create([
+                    'user_id' => $user->id,
+                    'client_type' => $data['client_type'] ?? 'retail',
+                    'company_name' => $data['company_name'] ?? null,
+                ]);
+            }
+
+            $address = ClientAddress::create([
+                'client_id' => $client->id,
+                'label' => 'Phone pickup',
+                'address_line' => $data['address_line'],
+                'city' => $data['city'] ?? null,
+                'pin_code' => $data['pin_code'] ?? null,
+                'latitude' => $data['latitude'] ?? null,
+                'longitude' => $data['longitude'] ?? null,
+                'is_default' => ! $client->addresses()->exists(),
+            ]);
+
+            $riderId = $data['rider_id'] ?? null;
+            if ($riderId) {
+                abort_unless(User::query()->where('id', $riderId)->where('role', 'rider')->exists(), 422, 'Choose a rider.');
+            }
+
+            $order = Order::create([
+                'order_number' => 'ORD-'.now()->format('ymd').'-'.strtoupper(\Illuminate\Support\Str::random(4)),
+                'client_id' => $client->id,
+                'rider_id' => $riderId,
+                'address_id' => $address->id,
+                'status' => $riderId ? 'RIDER_ASSIGNED' : 'ORDER_PLACED',
+                'booking_mode' => 'direct',
+                'approx_quantity' => $data['approx_quantity'] ?? null,
+                'identification_tag' => $data['identification_tag'] ?? null,
+                'care_instructions' => trim('Phone pickup. '.($data['notes'] ?? '')),
+                'subtotal' => 0,
+                'tax_amount' => 0,
+                'total_amount' => 0,
+                'payment_status' => 'pending',
+                'payment_mode' => 'COD',
+            ]);
+
+            PlantQueueLog::create([
+                'order_id' => $order->id,
+                'from_status' => null,
+                'to_status' => $order->status,
+                'changed_by' => $request->user()->id,
+                'notes' => 'Phone pickup recorded for '.$data['phone'],
+            ]);
+
+            return $order->load(['client.user', 'address', 'rider']);
+        });
+
+        return response()->json([
+            'data' => $order,
+            'message' => 'Phone pickup recorded. The order is ready for pickup.',
+        ], 201);
+    }
+
+    public function riderShifts(Request $request)
+    {
+        $data = $request->validate([
+            'date' => 'nullable|date',
+        ]);
+        $day = $data['date'] ?? now('Asia/Kolkata')->toDateString();
+        $start = \Carbon\Carbon::parse($day, 'Asia/Kolkata')->startOfDay()->timezone('UTC');
+        $end = \Carbon\Carbon::parse($day, 'Asia/Kolkata')->endOfDay()->timezone('UTC');
+
+        $shifts = RiderShift::query()
+            ->with('rider:id,name,phone')
+            ->whereBetween('started_at', [$start, $end])
+            ->latest('started_at')
+            ->get()
+            ->map(fn (RiderShift $shift) => [
+                'id' => $shift->id,
+                'rider_id' => $shift->rider_id,
+                'rider_name' => $shift->rider?->name,
+                'phone' => $shift->rider?->phone,
+                'started_at' => $shift->started_at?->copy()->timezone('Asia/Kolkata')->format('d M Y, h:i A'),
+                'ended_at' => $shift->ended_at?->copy()->timezone('Asia/Kolkata')->format('d M Y, h:i A'),
+                'open' => $shift->ended_at === null,
+                'start_lat' => $shift->start_lat,
+                'start_lng' => $shift->start_lng,
+                'end_lat' => $shift->end_lat,
+                'end_lng' => $shift->end_lng,
+            ]);
+
+        return response()->json(['data' => $shifts, 'date' => $day]);
     }
 
     public function confirmPieces(Request $request, Order $order)
@@ -225,14 +404,18 @@ class AdminApiController extends Controller
         ]);
 
         $from = $order->status;
-        if (!empty($data['status'])) {
-            $order->status = $data['status'];
-        }
         if (array_key_exists('rider_id', $data)) {
             $order->rider_id = $data['rider_id'] ?: null;
-            if ($data['rider_id'] && $order->status === 'ORDER_PLACED') {
-                $order->status = 'RIDER_ASSIGNED';
-            }
+        }
+
+        $target = ! empty($data['status']) ? $data['status'] : $from;
+        if ($order->rider_id && $from === 'ORDER_PLACED' && in_array($target, ['ORDER_PLACED', 'RIDER_ASSIGNED'], true)) {
+            $target = 'RIDER_ASSIGNED';
+        }
+        if ($target !== $from) {
+            abort_unless(in_array($target, Order::STATUSES, true), 422, 'Invalid status');
+            app(\App\Services\PlantFlow::class)->assertMove($order, $target);
+            $order->status = $target;
         }
         $order->save();
 
@@ -272,88 +455,97 @@ class AdminApiController extends Controller
     {
         $columns = [
             [
-                'key' => 'arriving',
-                'label' => 'Arriving',
-                'hint' => 'New pieces waiting for pickup',
-                'statuses' => ['ORDER_PLACED', 'RIDER_ASSIGNED', 'OUT_FOR_PICKUP'],
-                'next_status' => 'PICKED_UP',
-                'next_label' => 'Mark picked',
-            ],
-            [
-                'key' => 'picked',
-                'label' => 'Picked up',
-                'hint' => 'Rider collected · confirm pieces if needed',
-                'statuses' => ['PICKED_UP'],
-                'next_status' => 'RECEIVED_AT_FACILITY',
-                'next_label' => 'Received at shop',
-            ],
-            [
-                'key' => 'confirm',
-                'label' => 'Confirm pieces',
-                'hint' => 'Admin checks count, then print stickers',
-                'statuses' => ['RECEIVED_AT_FACILITY'],
-                'next_status' => 'IN_PROCESSING',
-                'next_label' => 'Send to laundry',
-            ],
-            [
                 'key' => 'pending',
-                'label' => 'Pending laundry',
-                'hint' => 'Checked pieces waiting for a batch',
+                'label' => 'Pending order',
+                'hint' => 'Open for nearby riders, or receive a walk-in',
+                'statuses' => ['ORDER_PLACED'],
+            ],
+            [
+                'key' => 'pickup',
+                'label' => 'Pickup',
+                'hint' => 'Rider assigned or on the way',
+                'statuses' => ['RIDER_ASSIGNED', 'OUT_FOR_PICKUP'],
+            ],
+            [
+                'key' => 'collected',
+                'label' => 'Order collected',
+                'hint' => 'Rider hands these back. Measure if the bunch was not counted',
+                'statuses' => ['PICKED_UP'],
+            ],
+            [
+                'key' => 'received',
+                'label' => 'Order received',
+                'hint' => 'Measure, then print stickers',
+                'statuses' => ['RECEIVED_AT_FACILITY'],
+            ],
+            [
+                'key' => 'laundry',
+                'label' => 'Laundry',
+                'hint' => 'Batch pieces and run the requested work',
                 'statuses' => ['IN_PROCESSING'],
-                'next_status' => null,
-                'next_label' => null,
             ],
             [
-                'key' => 'processed',
-                'label' => 'Processed',
-                'hint' => 'Packed after operations',
+                'key' => 'finish',
+                'label' => 'Work finish',
+                'hint' => 'Requested work is done and packed',
                 'statuses' => ['PACKED_AND_INVOICED'],
-                'next_status' => 'OUT_FOR_DELIVERY',
-                'next_label' => 'Out for delivery',
             ],
             [
-                'key' => 'delivery',
-                'label' => 'Delivery',
-                'hint' => 'On the way back to client',
+                'key' => 'dispatch',
+                'label' => 'Dispatch',
+                'hint' => 'Rider confirms pieces at the laundry, then delivers',
                 'statuses' => ['OUT_FOR_DELIVERY'],
-                'next_status' => 'DELIVERED',
-                'next_label' => 'Mark delivered',
             ],
         ];
 
-        $orders = Order::with(['client.user', 'tags.batch', 'items.item', 'items.service'])
+        $orders = Order::with(['client.user', 'rider', 'tags.batch', 'items.item', 'items.service'])
             ->withCount('tags')
             ->whereNotIn('status', ['DELIVERED'])
             ->latest()
             ->get()
             ->map(function (Order $order) {
                 $ops = $order->items->map(fn ($item) => $item->service?->name)->filter()->unique()->values();
+                $unprinted = $order->tags->whereNull('printed_at')->count();
+                $batched = $order->tags->whereNotNull('plant_batch_id')->count();
+                $ready = (bool) $order->confirmed_piece_count && $order->tags_count > 0 && $unprinted === 0;
+                $action = app(\App\Services\PlantFlow::class)->action($order, $ready);
+
+                $itemLines = $order->items->map(function ($item) {
+                    $name = $item->item?->name ?: 'Garment';
+
+                    return trim($name.' × '.(0 + $item->quantity));
+                })->filter()->values();
+                $collectedLines = collect($order->collection_items ?: [])->map(function ($line) {
+                    $name = is_array($line) ? ($line['name'] ?? 'Item') : 'Item';
+                    $qty = is_array($line) ? ($line['quantity'] ?? '') : '';
+
+                    return trim($name.($qty !== '' ? ' × '.$qty : ''));
+                })->filter()->values();
+
                 $order->setAttribute('operations', $ops);
+                $order->setAttribute('item_lines', $itemLines->isNotEmpty() ? $itemLines : $collectedLines);
                 $order->setAttribute('pieces_label', $order->confirmed_piece_count
                     ? $order->confirmed_piece_count.' confirmed'
-                    : ($order->approx_quantity ?: 'Pieces pending'));
-                $order->setAttribute('unprinted_tags', $order->tags->whereNull('printed_at')->count());
-                $order->setAttribute('batched_tags', $order->tags->whereNotNull('plant_batch_id')->count());
+                    : ($order->collection_mode === 'bunch'
+                        ? 'Bunch collected · measure at shop'
+                        : ($order->approx_quantity ?: 'Pieces pending')));
+                $order->setAttribute('unprinted_tags', $unprinted);
+                $order->setAttribute('batched_tags', $batched);
+                $order->setAttribute('ready_for_laundry', $ready);
+                $order->setAttribute('rider_name', $order->rider?->name);
+                $order->setAttribute('laundry_collected_at', optional($order->laundry_collected_at)?->toIso8601String());
+                $order->setAttribute('laundry_handed_pieces', $order->laundry_handed_pieces);
+                $order->setAttribute('batch_codes', $order->tags->pluck('batch.batch_code')->filter()->unique()->values());
+                $order->setAttribute('next_status', $action['next_status']);
+                $order->setAttribute('next_label', $action['next_label']);
+                $order->setAttribute('blocked_reason', $action['blocked_reason']);
 
                 return $order;
             });
 
         $queues = [];
         foreach ($columns as $column) {
-            $list = $orders->whereIn('status', $column['statuses'])->values();
-            if ($column['key'] === 'confirm') {
-                $list = $list->filter(fn (Order $order) => ! $order->confirmed_piece_count || $order->unprinted_tags > 0 || $order->tags_count === 0)->values();
-            }
-            if ($column['key'] === 'pending') {
-                $list = $orders->where('status', 'IN_PROCESSING')
-                    ->filter(fn (Order $order) => $order->batched_tags < max(1, (int) $order->tags_count))
-                    ->values();
-                $ready = $orders->where('status', 'RECEIVED_AT_FACILITY')
-                    ->filter(fn (Order $order) => $order->confirmed_piece_count && $order->unprinted_tags === 0 && $order->tags_count > 0)
-                    ->values();
-                $list = $ready->concat($list)->values();
-            }
-            $queues[$column['key']] = $list;
+            $queues[$column['key']] = $orders->whereIn('status', $column['statuses'])->values();
         }
 
         $batches = PlantBatch::query()->with(['tags.order.client.user'])->latest()->get()->map(function (PlantBatch $batch) {
@@ -368,25 +560,29 @@ class AdminApiController extends Controller
             ];
         });
 
-        $arrivingPieces = $orders->whereIn('status', ['ORDER_PLACED', 'RIDER_ASSIGNED', 'OUT_FOR_PICKUP', 'PICKED_UP'])
-            ->sum(fn (Order $order) => (int) ($order->confirmed_piece_count ?: 0));
-        $checkedPieces = OrderTag::query()->where('floor_status', 'checked')->whereNull('plant_batch_id')->count();
-        $inBatchPieces = OrderTag::query()->whereNotNull('plant_batch_id')->whereHas('batch', fn ($q) => $q->where('status', '!=', 'done'))->count();
-        $pendingLaundry = OrderTag::query()->whereIn('floor_status', ['checked', 'batched', 'processing'])->count();
+        $stages = collect($columns)->map(fn ($column) => [
+            'key' => $column['key'],
+            'label' => $column['label'],
+            'count' => $queues[$column['key']]->count(),
+        ])->values();
 
         return response()->json([
             'columns' => $columns,
             'queues' => $queues,
+            'stages' => $stages,
             'batches' => $batches,
             'counts' => [
-                'arriving_orders' => $orders->whereIn('status', ['ORDER_PLACED', 'RIDER_ASSIGNED', 'OUT_FOR_PICKUP'])->count(),
-                'arriving_pieces' => $arrivingPieces,
-                'pending_laundry' => $pendingLaundry,
-                'checked_pieces' => $checkedPieces,
-                'in_batch_pieces' => $inBatchPieces,
+                'pending_orders' => $queues['pending']->count(),
+                'pickup_orders' => $queues['pickup']->count(),
+                'collected_orders' => $queues['collected']->count(),
+                'received_orders' => $queues['received']->count(),
+                'laundry_orders' => $queues['laundry']->count(),
+                'laundry_pieces' => OrderTag::query()->whereIn('floor_status', ['checked', 'batched', 'processing'])->count(),
+                'finish_orders' => $queues['finish']->count(),
+                'dispatch_orders' => $queues['dispatch']->count(),
                 'open_batches' => $batches->where('status', '!=', 'done')->count(),
             ],
-            'operations' => ['WASH', 'DRY_CLEAN', 'IRON', 'PACK', 'MIXED'],
+            'operations' => \App\Services\PlantFlow::OPERATIONS,
             'statuses' => Order::STATUSES,
         ]);
     }
@@ -423,6 +619,39 @@ class AdminApiController extends Controller
         app(\App\Services\OrderTagService::class)->markPrinted($order);
 
         return response()->json(['message' => 'Stickers marked printed']);
+    }
+
+    public function stickers()
+    {
+        $orders = Order::with(['client.user', 'tags'])
+            ->whereHas('tags')
+            ->latest()
+            ->get()
+            ->map(function (Order $order) {
+                $printed = $order->tags->whereNotNull('printed_at')->count();
+                $latestPrint = $order->tags->pluck('printed_at')->filter()->sort()->last();
+                $created = $order->tags->min('created_at') ?: $order->created_at;
+
+                return [
+                    'id' => $order->id,
+                    'order_number' => $order->order_number,
+                    'status' => $order->status,
+                    'client_code' => $order->client?->client_code,
+                    'client_name' => $order->client?->company_name ?: $order->client?->user?->name,
+                    'client_type' => $order->client?->client_type,
+                    'confirmed_piece_count' => $order->confirmed_piece_count,
+                    'tag_count' => $order->tags->count(),
+                    'printed_count' => $printed,
+                    'unprinted_count' => $order->tags->count() - $printed,
+                    'tag_codes' => $order->tags->pluck('tag_code')->values(),
+                    'created_at' => $created ? \Illuminate\Support\Carbon::parse($created)->toIso8601String() : null,
+                    'printed_at' => $latestPrint ? \Illuminate\Support\Carbon::parse($latestPrint)->toIso8601String() : null,
+                    'updated_at' => optional($order->updated_at)?->toIso8601String(),
+                ];
+            })
+            ->values();
+
+        return response()->json(['data' => $orders]);
     }
 
     public function bulkStickers()
@@ -477,7 +706,7 @@ class AdminApiController extends Controller
     public function storeBatch(Request $request)
     {
         $data = $request->validate([
-            'operation' => 'required|string|max:40',
+            'operation' => 'required|in:WASH,DRY_CLEAN,IRON,PACK,MIXED',
             'order_ids' => 'required|array|min:1',
             'order_ids.*' => 'integer|exists:orders,id',
             'notes' => 'nullable|string|max:500',
@@ -491,6 +720,14 @@ class AdminApiController extends Controller
                 'notes' => $data['notes'] ?? null,
             ]);
 
+            $orders = Order::query()->withCount('tags')->whereIn('id', $data['order_ids'])->get();
+            foreach ($orders as $order) {
+                abort_unless($order->status === 'IN_PROCESSING', 422, 'Send the order to laundry before batching.');
+                abort_unless($order->confirmed_piece_count, 422, 'Confirm the piece count before batching.');
+                $unprinted = OrderTag::query()->where('order_id', $order->id)->whereNull('printed_at')->count();
+                abort_if($order->tags_count < 1 || $unprinted > 0, 422, 'Print stickers before putting pieces in a batch.');
+            }
+
             $tags = OrderTag::query()
                 ->whereIn('order_id', $data['order_ids'])
                 ->whereNull('plant_batch_id')
@@ -503,7 +740,7 @@ class AdminApiController extends Controller
                 'floor_status' => 'batched',
             ]);
 
-            Order::query()->whereIn('id', $data['order_ids'])->whereIn('status', ['RECEIVED_AT_FACILITY', 'IN_PROCESSING'])->update([
+            Order::query()->whereIn('id', $data['order_ids'])->where('status', 'IN_PROCESSING')->update([
                 'status' => 'IN_PROCESSING',
             ]);
 
@@ -519,10 +756,16 @@ class AdminApiController extends Controller
             'status' => 'required|in:open,processing,done',
         ]);
 
+        $allowed = [
+            'open' => 'processing',
+            'processing' => 'done',
+        ];
+        abort_unless(($allowed[$batch->status] ?? null) === $data['status'], 422, 'Move the batch to the next laundry step only.');
+
         $batch->status = $data['status'];
         $batch->save();
 
-        $floor = $data['status'] === 'done' ? 'packed' : ($data['status'] === 'processing' ? 'processing' : 'batched');
+        $floor = $data['status'] === 'done' ? 'packed' : 'processing';
         OrderTag::query()->where('plant_batch_id', $batch->id)->update(['floor_status' => $floor]);
 
         if ($data['status'] === 'done') {
@@ -540,17 +783,15 @@ class AdminApiController extends Controller
                     if ($order && $order->status === 'IN_PROCESSING') {
                         $order->status = 'PACKED_AND_INVOICED';
                         $order->save();
-                        if (! $order->invoice) {
-                            Invoice::create([
-                                'order_id' => $order->id,
-                                'invoice_number' => 'INV-'.$order->order_number,
-                                'taxable_amount' => $order->subtotal,
-                                'cgst_amount' => round($order->subtotal * 0.09, 2),
-                                'sgst_amount' => round($order->subtotal * 0.09, 2),
-                                'igst_amount' => 0,
-                                'total_amount' => $order->total_amount,
-                            ]);
-                        }
+                        $this->invoicePackedOrder($order);
+                        PlantQueueLog::create([
+                            'order_id' => $order->id,
+                            'queue' => 'finish',
+                            'from_status' => 'IN_PROCESSING',
+                            'to_status' => 'PACKED_AND_INVOICED',
+                            'changed_by' => $request->user()->id,
+                            'notes' => 'Batch '.$batch->batch_code.' done',
+                        ]);
                     }
                 }
             }
@@ -568,31 +809,15 @@ class AdminApiController extends Controller
         ]);
 
         $from = $order->status;
+        app(\App\Services\PlantFlow::class)->assertMove($order, $data['to_status']);
         $order->status = $data['to_status'];
         if (!empty($data['weight_photo_url'])) {
             $order->weight_photo_url = $data['weight_photo_url'];
         }
         $order->save();
 
-        if ($order->status === 'PACKED_AND_INVOICED' && !$order->invoice) {
-            Invoice::create([
-                'order_id' => $order->id,
-                'invoice_number' => 'INV-'.$order->order_number,
-                'taxable_amount' => $order->subtotal,
-                'cgst_amount' => round($order->subtotal * 0.09, 2),
-                'sgst_amount' => round($order->subtotal * 0.09, 2),
-                'igst_amount' => 0,
-                'total_amount' => $order->total_amount,
-            ]);
-            $bal = ClientLedger::where('client_id', $order->client_id)->latest('id')->value('balance') ?? 0;
-            ClientLedger::create([
-                'client_id' => $order->client_id,
-                'order_id' => $order->id,
-                'transaction_type' => 'debit',
-                'amount' => $order->total_amount,
-                'balance' => $bal + $order->total_amount,
-                'notes' => 'Packed & invoiced',
-            ]);
+        if ($order->status === 'PACKED_AND_INVOICED') {
+            $this->invoicePackedOrder($order);
         }
 
         PlantQueueLog::create([
@@ -609,6 +834,11 @@ class AdminApiController extends Controller
         }
 
         return response()->json(['data' => $fresh->fresh(['client.user', 'tags']), 'message' => 'Queue updated']);
+    }
+
+    private function invoicePackedOrder(Order $order): void
+    {
+        app(\App\Services\InvoiceDocument::class)->issue($order);
     }
 
     public function employees()
@@ -727,9 +957,12 @@ class AdminApiController extends Controller
 
     public function accounts()
     {
+        $documents = app(\App\Services\InvoiceDocument::class);
+        Client::query()->pluck('id')->each(fn ($clientId) => $documents->syncClient((int) $clientId));
+
         return response()->json([
-            'ledgers' => ClientLedger::with('client.user')->latest()->get(),
-            'invoices' => Invoice::with('order')->latest()->get(),
+            'ledgers' => ClientLedger::with(['client.user', 'order'])->latest()->get(),
+            'invoices' => Invoice::with(['order.client.user'])->latest()->get(),
         ]);
     }
 
@@ -777,6 +1010,8 @@ class AdminApiController extends Controller
                 'company_ifsc' => SystemSetting::getValue('company_ifsc', ''),
                 'company_bank_branch' => SystemSetting::getValue('company_bank_branch', ''),
                 'company_upi_vpa' => SystemSetting::getValue('company_upi_vpa', ''),
+                'company_legal_name' => SystemSetting::getValue('company_legal_name', 'SWACHHA Laundry'),
+                'company_gstin' => SystemSetting::getValue('company_gstin', ''),
             ], \App\Support\WebsiteContent::all()),
         ]);
     }
@@ -797,6 +1032,8 @@ class AdminApiController extends Controller
             'company_ifsc' => 'nullable|string',
             'company_bank_branch' => 'nullable|string',
             'company_upi_vpa' => 'nullable|string',
+            'company_legal_name' => 'nullable|string|max:160',
+            'company_gstin' => 'nullable|string|max:20',
             'site_hero_title' => 'nullable|string|max:160',
             'site_hero_subtitle' => 'nullable|string|max:400',
             'site_about' => 'nullable|string|max:2000',
@@ -822,7 +1059,7 @@ class AdminApiController extends Controller
         foreach ([
             'currency_code', 'currency_symbol', 'currency_locale', 'currency_display_mode',
             'razorpay_key_id', 'company_bank_name', 'company_account_number', 'company_ifsc',
-            'company_bank_branch', 'company_upi_vpa',
+            'company_bank_branch', 'company_upi_vpa', 'company_legal_name', 'company_gstin',
             ...\App\Support\WebsiteContent::KEYS,
         ] as $key) {
             if (array_key_exists($key, $data)) {

@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CatalogController;
 use App\Http\Controllers\Api\DeviceController;
 use App\Http\Controllers\Api\HealthController;
+use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\MediaController;
 use App\Http\Controllers\Api\OrderController;
 use App\Http\Controllers\Api\PaymentController;
@@ -39,14 +40,26 @@ Route::prefix('v1')->group(function () {
         Route::get('/orders', [OrderController::class, 'index']);
         Route::post('/orders', [OrderController::class, 'store']);
         Route::get('/orders/{order}', [OrderController::class, 'show']);
+        Route::get('/orders/{order}/invoice', [InvoiceController::class, 'show']);
+        Route::get('/orders/{order}/invoice/pdf', [InvoiceController::class, 'pdf']);
         Route::post('/orders/{order}/status', [OrderController::class, 'updateStatus']);
+        Route::get('/account/ledger', [InvoiceController::class, 'myLedger']);
+        Route::get('/account/ledger/pdf', [InvoiceController::class, 'myLedgerPdf']);
+        Route::get('/account/invoices', [InvoiceController::class, 'myInvoices']);
 
         Route::post('/payments/razorpay/order', [PaymentController::class, 'createRazorpayOrder']);
         Route::post('/payments/confirm', [PaymentController::class, 'confirm']);
         Route::post('/payments/upi-qr', [PaymentController::class, 'upiQr']);
 
         Route::get('/rider/run-sheet', [RiderController::class, 'runSheet']);
+        Route::post('/rider/shift/start', [RiderController::class, 'startShift']);
+        Route::post('/rider/shift/end', [RiderController::class, 'endShift']);
+        Route::post('/rider/orders/{order}/pin', [RiderController::class, 'pinOrderLocation']);
+        Route::get('/rider/available-pickups', [RiderController::class, 'availablePickups']);
+        Route::post('/rider/orders/{order}/claim', [RiderController::class, 'claimPickup']);
         Route::post('/rider/orders/{order}/pickup', [RiderController::class, 'confirmPickup']);
+        Route::post('/rider/orders/{order}/handover', [RiderController::class, 'handoverToLaundry']);
+        Route::post('/rider/orders/{order}/collect-laundry', [RiderController::class, 'collectFromLaundry']);
         Route::post('/rider/orders/{order}/collect', [RiderController::class, 'collectPayment']);
         Route::post('/rider/settlements', [RiderController::class, 'settleCash'])->middleware('role:super_admin,floor_operator');
 
@@ -68,13 +81,18 @@ Route::prefix('v1')->group(function () {
             Route::post('/rates', [$admin, 'storeRate']);
             Route::get('/clients', [$admin, 'clients']);
             Route::post('/clients', [$admin, 'storeClient']);
+            Route::get('/users', [$admin, 'users']);
+            Route::patch('/users/{user}/email', [$admin, 'updateUserEmail']);
             Route::get('/orders', [$admin, 'orders']);
+            Route::post('/orders/phone-pickup', [$admin, 'storePhonePickup']);
+            Route::get('/rider-shifts', [$admin, 'riderShifts']);
             Route::patch('/orders/{order}', [$admin, 'updateOrder']);
             Route::get('/plant', [$admin, 'plant']);
             Route::post('/plant/{order}/move', [$admin, 'movePlant']);
             Route::get('/orders/{order}/sticker', [$admin, 'sticker']);
             Route::post('/orders/{order}/sticker/printed', [$admin, 'markStickerPrinted']);
             Route::post('/orders/{order}/confirm-pieces', [$admin, 'confirmPieces']);
+            Route::get('/stickers', [$admin, 'stickers']);
             Route::get('/stickers/bulk', [$admin, 'bulkStickers']);
             Route::post('/stickers/bulk/printed', [$admin, 'markBulkStickersPrinted']);
             Route::post('/batches', [$admin, 'storeBatch']);
@@ -86,6 +104,9 @@ Route::prefix('v1')->group(function () {
             Route::post('/labour/advance', [$admin, 'saveAdvance']);
             Route::post('/labour/nominate', [$admin, 'nominatePay']);
             Route::get('/accounts', [$admin, 'accounts']);
+            Route::get('/ledger/report', [InvoiceController::class, 'adminReport']);
+            Route::get('/ledger/report/pdf', [InvoiceController::class, 'adminReportPdf']);
+            Route::get('/invoices/{invoice}/pdf', [InvoiceController::class, 'adminPdf']);
             Route::get('/settlements', [$admin, 'settlements']);
             Route::post('/settlements', [$admin, 'storeSettlement']);
             Route::get('/settings', [$admin, 'settings']);

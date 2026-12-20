@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\DeviceToken;
 use App\Models\RiderLocation;
+use App\Models\RiderShift;
 use App\Models\User;
 use Illuminate\Http\Request;
 
@@ -50,6 +51,13 @@ class DeviceController extends Controller
     public function pingLocation(Request $request)
     {
         abort_unless($request->user()->role === 'rider' || $request->user()->isAdmin(), 403);
+        if ($request->user()->role === 'rider') {
+            $open = RiderShift::query()
+                ->where('rider_id', $request->user()->id)
+                ->whereNull('ended_at')
+                ->exists();
+            abort_unless($open, 422, 'Location sharing runs only while the ride is open.');
+        }
 
         $data = $request->validate([
             'lat' => 'required|numeric|between:-90,90',
@@ -62,6 +70,13 @@ class DeviceController extends Controller
         $riderId = $request->user()->role === 'rider'
             ? $request->user()->id
             : $request->integer('rider_id', $request->user()->id);
+
+        if (isset($data['accuracy']) && (float) $data['accuracy'] > 1000) {
+            return response()->json([
+                'message' => 'Ignored coarse location',
+                'ignored' => true,
+            ]);
+        }
 
         $row = RiderLocation::query()->create([
             'rider_id' => $riderId,
