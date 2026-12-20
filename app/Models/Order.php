@@ -20,12 +20,15 @@ class Order extends Model
 
     protected $fillable = [
         'order_number', 'client_id', 'rider_id', 'address_id', 'status', 'booking_mode',
-        'pickup_slot', 'approx_quantity', 'care_instructions', 'subtotal', 'tax_amount',
+        'pickup_slot', 'approx_quantity', 'confirmed_piece_count', 'piece_confirmed_by',
+        'piece_confirmed_role', 'piece_confirmed_at', 'care_instructions', 'subtotal', 'tax_amount',
         'total_amount', 'payment_status', 'payment_mode', 'weight_photo_url', 'zone',
     ];
 
     protected $casts = [
         'pickup_slot' => 'datetime',
+        'piece_confirmed_at' => 'datetime',
+        'confirmed_piece_count' => 'integer',
         'subtotal' => 'decimal:2',
         'tax_amount' => 'decimal:2',
         'total_amount' => 'decimal:2',
@@ -54,6 +57,11 @@ class Order extends Model
     public function tags()
     {
         return $this->hasMany(OrderTag::class)->orderBy('piece_no');
+    }
+
+    public function pieceConfirmer()
+    {
+        return $this->belongsTo(User::class, 'piece_confirmed_by');
     }
 
     public function invoice()

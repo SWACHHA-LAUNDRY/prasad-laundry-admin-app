@@ -46,6 +46,7 @@ Route::prefix('v1')->group(function () {
         Route::post('/payments/upi-qr', [PaymentController::class, 'upiQr']);
 
         Route::get('/rider/run-sheet', [RiderController::class, 'runSheet']);
+        Route::post('/rider/orders/{order}/pickup', [RiderController::class, 'confirmPickup']);
         Route::post('/rider/orders/{order}/collect', [RiderController::class, 'collectPayment']);
         Route::post('/rider/settlements', [RiderController::class, 'settleCash'])->middleware('role:super_admin,floor_operator');
 
@@ -73,6 +74,11 @@ Route::prefix('v1')->group(function () {
             Route::post('/plant/{order}/move', [$admin, 'movePlant']);
             Route::get('/orders/{order}/sticker', [$admin, 'sticker']);
             Route::post('/orders/{order}/sticker/printed', [$admin, 'markStickerPrinted']);
+            Route::post('/orders/{order}/confirm-pieces', [$admin, 'confirmPieces']);
+            Route::get('/stickers/bulk', [$admin, 'bulkStickers']);
+            Route::post('/stickers/bulk/printed', [$admin, 'markBulkStickersPrinted']);
+            Route::post('/batches', [$admin, 'storeBatch']);
+            Route::post('/batches/{batch}/move', [$admin, 'moveBatch']);
             Route::get('/employees', [$admin, 'employees']);
             Route::post('/employees', [$admin, 'storeEmployee']);
             Route::get('/labour/sheet', [$admin, 'labourSheet']);

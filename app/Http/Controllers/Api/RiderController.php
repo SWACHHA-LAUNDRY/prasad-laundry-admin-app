@@ -39,6 +39,8 @@ class RiderController extends Controller
                     'payment_status' => $order->payment_status,
                     'total_amount' => $order->total_amount,
                     'approx_quantity' => $order->approx_quantity,
+                    'confirmed_piece_count' => $order->confirmed_piece_count,
+                    'client_code' => $order->client?->client_code,
                     'customer' => optional($order->client?->user)->name,
                     'phone' => optional($order->client?->user)->phone,
                     'address' => $order->address,
@@ -49,6 +51,45 @@ class RiderController extends Controller
             });
 
         return response()->json(['tasks' => $orders]);
+    }
+
+    public function confirmPickup(Request $request, Order $order)
+    {
+        abort_unless($request->user()->role === 'rider', 403);
+        abort_unless($order->rider_id === $request->user()->id, 403);
+
+        $data = $request->validate([
+            'piece_count' => 'nullable|integer|min:1|max:200',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $from = $order->status;
+        $order->status = 'PICKED_UP';
+        $order->save();
+
+        if (! empty($data['piece_count'])) {
+            app(\App\Services\OrderTagService::class)->confirmPieces(
+                $order,
+                (int) $data['piece_count'],
+                $request->user(),
+                'rider',
+            );
+        }
+
+        \App\Models\PlantQueueLog::create([
+            'order_id' => $order->id,
+            'from_status' => $from,
+            'to_status' => 'PICKED_UP',
+            'changed_by' => $request->user()->id,
+            'notes' => $data['notes'] ?? (! empty($data['piece_count']) ? 'Rider confirmed '.$data['piece_count'].' pieces' : 'Picked up without piece count'),
+        ]);
+
+        return response()->json([
+            'order' => $order->fresh(['client.user', 'tags']),
+            'message' => ! empty($data['piece_count'])
+                ? 'Pickup saved with '.$data['piece_count'].' pieces'
+                : 'Pickup saved. Admin can confirm pieces at the shop.',
+        ]);
     }
 
     public function collectPayment(Request $request, Order $order)

@@ -110,9 +110,7 @@ class OrderController extends Controller
                 $order->items()->create($line);
             }
 
-            app(\App\Services\OrderTagService::class)->ensureTags($order);
-
-            return $order->load(['items.item', 'items.service', 'address', 'tags', 'client']);
+            return $order->load(['items.item', 'items.service', 'address', 'client']);
         });
 
         return response()->json([
@@ -128,12 +126,23 @@ class OrderController extends Controller
             'queue' => 'nullable|string',
             'notes' => 'nullable|string',
             'weight_photo_url' => 'nullable|url|max:2048',
+            'piece_count' => 'nullable|integer|min:1|max:200',
         ]);
 
         abort_unless(in_array($data['status'], Order::STATUSES, true), 422, 'Invalid status');
 
         $from = $order->status;
         $order->status = $data['status'];
+
+        if (! empty($data['piece_count'])) {
+            app(\App\Services\OrderTagService::class)->confirmPieces(
+                $order,
+                (int) $data['piece_count'],
+                $request->user(),
+                $request->user()->role === 'rider' ? 'rider' : 'admin',
+            );
+            $order->refresh();
+        }
         if (!empty($data['weight_photo_url'])) {
             $order->weight_photo_url = $data['weight_photo_url'];
         }

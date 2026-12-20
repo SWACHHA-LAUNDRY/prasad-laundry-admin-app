@@ -14,6 +14,8 @@ use App\Models\Item;
 use App\Models\MenuMain;
 use App\Models\MenuRolegroup;
 use App\Models\Order;
+use App\Models\OrderTag;
+use App\Models\PlantBatch;
 use App\Models\PlantQueueLog;
 use App\Models\Rate;
 use App\Models\RateAuditLog;
@@ -189,17 +191,29 @@ class AdminApiController extends Controller
 
     public function orders()
     {
-        $orders = Order::with(['client.user', 'rider', 'tags'])->withCount('tags')->latest()->get();
-        foreach ($orders as $order) {
-            if ($order->tags_count === 0) {
-                app(\App\Services\OrderTagService::class)->ensureTags($order);
-            }
-        }
-
         return response()->json([
-            'data' => Order::with(['client.user', 'rider', 'tags'])->withCount('tags')->latest()->get(),
+            'data' => Order::with(['client.user', 'rider', 'tags', 'items.service'])->withCount('tags')->latest()->get(),
             'riders' => User::where('role', 'rider')->where('is_active', true)->get(['id', 'name', 'email', 'phone']),
             'statuses' => Order::STATUSES,
+        ]);
+    }
+
+    public function confirmPieces(Request $request, Order $order)
+    {
+        $data = $request->validate([
+            'piece_count' => 'required|integer|min:1|max:200',
+        ]);
+
+        $order = app(\App\Services\OrderTagService::class)->confirmPieces(
+            $order,
+            (int) $data['piece_count'],
+            $request->user(),
+            'admin',
+        );
+
+        return response()->json([
+            'data' => $order->fresh(['client.user', 'tags', 'items.service']),
+            'message' => 'Piece count confirmed. Stickers are ready.',
         ]);
     }
 
@@ -258,9 +272,9 @@ class AdminApiController extends Controller
     {
         $columns = [
             [
-                'key' => 'received',
-                'label' => 'Received · not picked',
-                'hint' => 'New orders waiting for pickup',
+                'key' => 'arriving',
+                'label' => 'Arriving',
+                'hint' => 'New pieces waiting for pickup',
                 'statuses' => ['ORDER_PLACED', 'RIDER_ASSIGNED', 'OUT_FOR_PICKUP'],
                 'next_status' => 'PICKED_UP',
                 'next_label' => 'Mark picked',
@@ -268,38 +282,38 @@ class AdminApiController extends Controller
             [
                 'key' => 'picked',
                 'label' => 'Picked up',
-                'hint' => 'Clothes collected from client',
+                'hint' => 'Rider collected · confirm pieces if needed',
                 'statuses' => ['PICKED_UP'],
                 'next_status' => 'RECEIVED_AT_FACILITY',
                 'next_label' => 'Received at shop',
             ],
             [
-                'key' => 'shop',
-                'label' => 'Received at shop',
-                'hint' => 'Ready for tagging and wash',
+                'key' => 'confirm',
+                'label' => 'Confirm pieces',
+                'hint' => 'Admin checks count, then print stickers',
                 'statuses' => ['RECEIVED_AT_FACILITY'],
                 'next_status' => 'IN_PROCESSING',
-                'next_label' => 'Start processing',
+                'next_label' => 'Send to laundry',
             ],
             [
-                'key' => 'processing',
-                'label' => 'Processing',
-                'hint' => 'Wash, dry clean, iron',
+                'key' => 'pending',
+                'label' => 'Pending laundry',
+                'hint' => 'Checked pieces waiting for a batch',
                 'statuses' => ['IN_PROCESSING'],
-                'next_status' => 'PACKED_AND_INVOICED',
-                'next_label' => 'Mark processed',
+                'next_status' => null,
+                'next_label' => null,
             ],
             [
-                'key' => 'packed',
+                'key' => 'processed',
                 'label' => 'Processed',
-                'hint' => 'Packed and ready to send',
+                'hint' => 'Packed after operations',
                 'statuses' => ['PACKED_AND_INVOICED'],
                 'next_status' => 'OUT_FOR_DELIVERY',
                 'next_label' => 'Out for delivery',
             ],
             [
                 'key' => 'delivery',
-                'label' => 'Out for delivery',
+                'label' => 'Delivery',
                 'hint' => 'On the way back to client',
                 'statuses' => ['OUT_FOR_DELIVERY'],
                 'next_status' => 'DELIVERED',
@@ -307,36 +321,79 @@ class AdminApiController extends Controller
             ],
         ];
 
-        $orders = Order::with(['client.user', 'tags'])->withCount('tags')
+        $orders = Order::with(['client.user', 'tags.batch', 'items.item', 'items.service'])
+            ->withCount('tags')
             ->whereNotIn('status', ['DELIVERED'])
             ->latest()
-            ->get();
+            ->get()
+            ->map(function (Order $order) {
+                $ops = $order->items->map(fn ($item) => $item->service?->name)->filter()->unique()->values();
+                $order->setAttribute('operations', $ops);
+                $order->setAttribute('pieces_label', $order->confirmed_piece_count
+                    ? $order->confirmed_piece_count.' confirmed'
+                    : ($order->approx_quantity ?: 'Pieces pending'));
+                $order->setAttribute('unprinted_tags', $order->tags->whereNull('printed_at')->count());
+                $order->setAttribute('batched_tags', $order->tags->whereNotNull('plant_batch_id')->count());
 
-        foreach ($orders as $order) {
-            if ($order->tags_count === 0) {
-                app(\App\Services\OrderTagService::class)->ensureTags($order);
-            }
-        }
-
-        $orders = Order::with(['client.user', 'tags'])->withCount('tags')
-            ->whereNotIn('status', ['DELIVERED'])
-            ->latest()
-            ->get();
+                return $order;
+            });
 
         $queues = [];
         foreach ($columns as $column) {
-            $queues[$column['key']] = $orders->whereIn('status', $column['statuses'])->values();
+            $list = $orders->whereIn('status', $column['statuses'])->values();
+            if ($column['key'] === 'confirm') {
+                $list = $list->filter(fn (Order $order) => ! $order->confirmed_piece_count || $order->unprinted_tags > 0 || $order->tags_count === 0)->values();
+            }
+            if ($column['key'] === 'pending') {
+                $list = $orders->where('status', 'IN_PROCESSING')
+                    ->filter(fn (Order $order) => $order->batched_tags < max(1, (int) $order->tags_count))
+                    ->values();
+                $ready = $orders->where('status', 'RECEIVED_AT_FACILITY')
+                    ->filter(fn (Order $order) => $order->confirmed_piece_count && $order->unprinted_tags === 0 && $order->tags_count > 0)
+                    ->values();
+                $list = $ready->concat($list)->values();
+            }
+            $queues[$column['key']] = $list;
         }
+
+        $batches = PlantBatch::query()->with(['tags.order.client.user'])->latest()->get()->map(function (PlantBatch $batch) {
+            return [
+                'id' => $batch->id,
+                'batch_code' => $batch->batch_code,
+                'operation' => $batch->operation,
+                'status' => $batch->status,
+                'piece_count' => $batch->tags->count(),
+                'orders' => $batch->tags->pluck('order.order_number')->unique()->values(),
+                'clients' => $batch->tags->map(fn ($tag) => $tag->order?->client?->client_code)->unique()->values(),
+            ];
+        });
+
+        $arrivingPieces = $orders->whereIn('status', ['ORDER_PLACED', 'RIDER_ASSIGNED', 'OUT_FOR_PICKUP', 'PICKED_UP'])
+            ->sum(fn (Order $order) => (int) ($order->confirmed_piece_count ?: 0));
+        $checkedPieces = OrderTag::query()->where('floor_status', 'checked')->whereNull('plant_batch_id')->count();
+        $inBatchPieces = OrderTag::query()->whereNotNull('plant_batch_id')->whereHas('batch', fn ($q) => $q->where('status', '!=', 'done'))->count();
+        $pendingLaundry = OrderTag::query()->whereIn('floor_status', ['checked', 'batched', 'processing'])->count();
 
         return response()->json([
             'columns' => $columns,
             'queues' => $queues,
+            'batches' => $batches,
+            'counts' => [
+                'arriving_orders' => $orders->whereIn('status', ['ORDER_PLACED', 'RIDER_ASSIGNED', 'OUT_FOR_PICKUP'])->count(),
+                'arriving_pieces' => $arrivingPieces,
+                'pending_laundry' => $pendingLaundry,
+                'checked_pieces' => $checkedPieces,
+                'in_batch_pieces' => $inBatchPieces,
+                'open_batches' => $batches->where('status', '!=', 'done')->count(),
+            ],
+            'operations' => ['WASH', 'DRY_CLEAN', 'IRON', 'PACK', 'MIXED'],
             'statuses' => Order::STATUSES,
         ]);
     }
 
     public function sticker(Order $order)
     {
+        abort_unless($order->confirmed_piece_count, 422, 'Confirm the piece count before printing stickers.');
         $order = app(\App\Services\OrderTagService::class)->ensureTags($order);
 
         return response()->json([
@@ -366,6 +423,140 @@ class AdminApiController extends Controller
         app(\App\Services\OrderTagService::class)->markPrinted($order);
 
         return response()->json(['message' => 'Stickers marked printed']);
+    }
+
+    public function bulkStickers()
+    {
+        $orders = Order::with(['client.user', 'tags'])
+            ->whereNotNull('confirmed_piece_count')
+            ->whereHas('tags')
+            ->whereNotIn('status', ['DELIVERED'])
+            ->latest()
+            ->get()
+            ->map(function (Order $order) {
+                return [
+                    'order' => [
+                        'id' => $order->id,
+                        'order_number' => $order->order_number,
+                        'status' => $order->status,
+                    ],
+                    'client' => [
+                        'client_code' => $order->client?->client_code,
+                        'client_type' => $order->client?->client_type,
+                        'company_name' => $order->client?->company_name,
+                        'name' => $order->client?->user?->name,
+                        'phone' => $order->client?->user?->phone,
+                    ],
+                    'tags' => $order->tags,
+                    'tag_count' => $order->tags->count(),
+                    'unprinted' => $order->tags->whereNull('printed_at')->count(),
+                ];
+            })
+            ->filter(fn ($row) => $row['unprinted'] > 0)
+            ->values();
+
+        return response()->json([
+            'orders' => $orders,
+            'tag_count' => $orders->sum('tag_count'),
+        ]);
+    }
+
+    public function markBulkStickersPrinted()
+    {
+        $ids = Order::query()
+            ->whereNotNull('confirmed_piece_count')
+            ->whereHas('tags', fn ($q) => $q->whereNull('printed_at'))
+            ->pluck('id')
+            ->all();
+
+        app(\App\Services\OrderTagService::class)->markPrintedMany($ids);
+
+        return response()->json(['message' => 'Bulk stickers marked printed', 'orders' => count($ids)]);
+    }
+
+    public function storeBatch(Request $request)
+    {
+        $data = $request->validate([
+            'operation' => 'required|string|max:40',
+            'order_ids' => 'required|array|min:1',
+            'order_ids.*' => 'integer|exists:orders,id',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $batch = DB::transaction(function () use ($data) {
+            $batch = PlantBatch::query()->create([
+                'batch_code' => 'BAT-'.now()->format('ymd').'-'.strtoupper(substr(uniqid(), -4)),
+                'operation' => strtoupper($data['operation']),
+                'status' => 'open',
+                'notes' => $data['notes'] ?? null,
+            ]);
+
+            $tags = OrderTag::query()
+                ->whereIn('order_id', $data['order_ids'])
+                ->whereNull('plant_batch_id')
+                ->get();
+
+            abort_if($tags->isEmpty(), 422, 'No free pieces available for this batch.');
+
+            OrderTag::query()->whereIn('id', $tags->pluck('id'))->update([
+                'plant_batch_id' => $batch->id,
+                'floor_status' => 'batched',
+            ]);
+
+            Order::query()->whereIn('id', $data['order_ids'])->whereIn('status', ['RECEIVED_AT_FACILITY', 'IN_PROCESSING'])->update([
+                'status' => 'IN_PROCESSING',
+            ]);
+
+            return $batch->load('tags');
+        });
+
+        return response()->json(['data' => $batch, 'message' => 'Batch created'], 201);
+    }
+
+    public function moveBatch(Request $request, PlantBatch $batch)
+    {
+        $data = $request->validate([
+            'status' => 'required|in:open,processing,done',
+        ]);
+
+        $batch->status = $data['status'];
+        $batch->save();
+
+        $floor = $data['status'] === 'done' ? 'packed' : ($data['status'] === 'processing' ? 'processing' : 'batched');
+        OrderTag::query()->where('plant_batch_id', $batch->id)->update(['floor_status' => $floor]);
+
+        if ($data['status'] === 'done') {
+            $orderIds = OrderTag::query()->where('plant_batch_id', $batch->id)->pluck('order_id')->unique();
+            foreach ($orderIds as $orderId) {
+                $open = OrderTag::query()
+                    ->where('order_id', $orderId)
+                    ->where(function ($q) {
+                        $q->whereNull('plant_batch_id')
+                            ->orWhereHas('batch', fn ($b) => $b->where('status', '!=', 'done'));
+                    })
+                    ->exists();
+                if (! $open) {
+                    $order = Order::query()->find($orderId);
+                    if ($order && $order->status === 'IN_PROCESSING') {
+                        $order->status = 'PACKED_AND_INVOICED';
+                        $order->save();
+                        if (! $order->invoice) {
+                            Invoice::create([
+                                'order_id' => $order->id,
+                                'invoice_number' => 'INV-'.$order->order_number,
+                                'taxable_amount' => $order->subtotal,
+                                'cgst_amount' => round($order->subtotal * 0.09, 2),
+                                'sgst_amount' => round($order->subtotal * 0.09, 2),
+                                'igst_amount' => 0,
+                                'total_amount' => $order->total_amount,
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+
+        return response()->json(['data' => $batch->fresh('tags'), 'message' => 'Batch updated']);
     }
 
     public function movePlant(Request $request, Order $order)
@@ -413,7 +604,9 @@ class AdminApiController extends Controller
         ]);
 
         $fresh = $order->fresh(['client.user', 'tags']);
-        app(\App\Services\OrderTagService::class)->ensureTags($fresh);
+        if ($fresh->confirmed_piece_count) {
+            app(\App\Services\OrderTagService::class)->ensureTags($fresh);
+        }
 
         return response()->json(['data' => $fresh->fresh(['client.user', 'tags']), 'message' => 'Queue updated']);
     }

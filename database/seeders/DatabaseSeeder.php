@@ -374,9 +374,18 @@ class DatabaseSeeder extends Seeder
             ]
         );
 
+        $admin = User::query()->where('email', 'admin@swachhalaundry.com')->first();
         $tagger = app(OrderTagService::class);
         foreach (Order::query()->with(['client', 'items.item', 'items.unit', 'tags'])->get() as $order) {
-            $tagger->ensureTags($order);
+            if (! $order->confirmed_piece_count && $admin) {
+                $count = (int) $order->items->sum(fn ($item) => max(1, (int) round((float) $item->quantity)));
+                if ($count < 1 && $order->approx_quantity && preg_match('/(\d+)/', (string) $order->approx_quantity, $match)) {
+                    $count = max(1, (int) $match[1]);
+                }
+                $tagger->confirmPieces($order, max(1, $count), $admin, 'admin');
+            } else {
+                $tagger->ensureTags($order);
+            }
         }
     }
 }
