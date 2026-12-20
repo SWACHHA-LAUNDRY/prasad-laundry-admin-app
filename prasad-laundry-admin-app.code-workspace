@@ -1,0 +1,20 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../../../react/prasad-laundry-client-app"
+		},
+		{
+			"path": "../../../react/prasad-laundry-rider-app"
+		},
+		{
+			"path": "../../../react/prasad-laundry-web"
+		},
+		{
+			"path": "../../../Users/appat/AndroidStudioProjects/SwachhaLaundry"
+		}
+	],
+	"settings": {}
+}
