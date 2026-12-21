@@ -399,6 +399,141 @@ class AdminApiController extends Controller
         ]);
     }
 
+    public function storeUser(Request $request)
+    {
+        $this->normalizeUserInput($request, true);
+
+        $data = $request->validate([
+            'name' => 'required|string|max:120',
+            'email' => 'required|email|max:190|unique:users,email',
+            'phone' => 'nullable|string|max:20|unique:users,phone',
+            'role' => 'required|in:super_admin,floor_operator,rider,client',
+            'password' => 'required|string|min:6|max:72',
+            'client_type' => 'nullable|in:retail,commercial',
+            'company_name' => 'nullable|string|max:120',
+        ]);
+
+        $phone = trim((string) ($data['phone'] ?? ''));
+
+        $user = DB::transaction(function () use ($data, $phone) {
+            $user = User::create([
+                'name' => trim($data['name']),
+                'email' => strtolower(trim($data['email'])),
+                'phone' => $phone === '' ? null : $phone,
+                'password' => $data['password'],
+                'role' => $data['role'],
+                'is_active' => true,
+            ]);
+
+            if ($user->role === 'client') {
+                Client::create([
+                    'user_id' => $user->id,
+                    'client_type' => $data['client_type'] ?? 'retail',
+                    'company_name' => trim((string) ($data['company_name'] ?? '')) ?: null,
+                ]);
+            }
+
+            return $user;
+        });
+
+        return response()->json([
+            'data' => $this->userPayload($user->fresh('clientProfile')),
+            'message' => 'User added. They can sign in with this email and password.',
+        ], 201);
+    }
+
+    public function updateUser(Request $request, User $user)
+    {
+        $this->normalizeUserInput($request, false);
+
+        $data = $request->validate([
+            'name' => 'required|string|max:120',
+            'email' => ['required', 'email', 'max:190', Rule::unique('users', 'email')->ignore($user->id)],
+            'phone' => ['nullable', 'string', 'max:20', Rule::unique('users', 'phone')->ignore($user->id)],
+            'role' => 'required|in:super_admin,floor_operator,rider,client',
+            'is_active' => 'nullable|boolean',
+            'password' => 'nullable|string|min:6|max:72',
+            'client_type' => 'nullable|in:retail,commercial',
+            'company_name' => 'nullable|string|max:120',
+        ]);
+
+        $actor = $request->user();
+        $nextActive = array_key_exists('is_active', $data) ? $request->boolean('is_active') : (bool) $user->is_active;
+        $nextRole = $data['role'];
+
+        if ((int) $actor->id === (int) $user->id && (! $nextActive || $nextRole !== $user->role)) {
+            abort(422, 'You cannot deactivate your own login or change your own role.');
+        }
+
+        $losingAdmin = $user->role === 'super_admin' && ($nextRole !== 'super_admin' || ! $nextActive);
+        if ($losingAdmin) {
+            $otherAdmins = User::query()
+                ->where('role', 'super_admin')
+                ->where('is_active', true)
+                ->where('id', '!=', $user->id)
+                ->exists();
+            abort_unless($otherAdmins, 422, 'Keep at least one active admin.');
+        }
+
+        $email = strtolower(trim($data['email']));
+        $phone = trim((string) ($data['phone'] ?? ''));
+        $previousEmail = $user->email;
+        $previousPhone = $user->phone;
+
+        DB::transaction(function () use ($user, $data, $email, $phone, $previousEmail, $previousPhone, $nextActive, $nextRole) {
+            $user->name = trim($data['name']);
+            $user->email = $email;
+            $user->phone = $phone === '' ? null : $phone;
+            $user->role = $nextRole;
+            $user->is_active = $nextActive;
+            if ($previousEmail !== $email) {
+                $user->email_verified_at = null;
+            }
+            if ($previousPhone !== $user->phone) {
+                $user->phone_verified_at = null;
+            }
+            if (! empty($data['password'])) {
+                $user->password = $data['password'];
+            }
+            $user->save();
+
+            if ($previousEmail !== $email) {
+                DB::table('password_reset_tokens')->where('email', $previousEmail)->delete();
+            }
+
+            if ($nextRole === 'client') {
+                $profile = $user->clientProfile ?: Client::create([
+                    'user_id' => $user->id,
+                    'client_type' => $data['client_type'] ?? 'retail',
+                ]);
+                if (array_key_exists('client_type', $data) && $data['client_type']) {
+                    $profile->client_type = $data['client_type'];
+                }
+                if (array_key_exists('company_name', $data)) {
+                    $profile->company_name = trim((string) ($data['company_name'] ?? '')) ?: null;
+                }
+                $profile->save();
+            }
+        });
+
+        return response()->json([
+            'data' => $this->userPayload($user->fresh('clientProfile')),
+            'message' => 'User updated.',
+        ]);
+    }
+
+    private function normalizeUserInput(Request $request, bool $creating): void
+    {
+        $phone = trim((string) $request->input('phone', ''));
+        $password = (string) $request->input('password', '');
+
+        $request->merge([
+            'email' => strtolower(trim((string) $request->input('email', ''))),
+            'phone' => $phone === '' ? null : $phone,
+            'password' => $creating ? $password : ($password === '' ? null : $password),
+        ]);
+    }
+
     private function userPayload(User $user): array
     {
         return [

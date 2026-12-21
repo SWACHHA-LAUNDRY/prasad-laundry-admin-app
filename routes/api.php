@@ -98,6 +98,8 @@ Route::prefix('v1')->group(function () {
             Route::patch('/clients/{client}', [$admin, 'updateClient']);
             Route::patch('/clients/{client}/addresses/{address}', [$admin, 'updateClientAddress']);
             Route::get('/users', [$admin, 'users']);
+            Route::post('/users', [$admin, 'storeUser']);
+            Route::patch('/users/{user}', [$admin, 'updateUser']);
             Route::patch('/users/{user}/email', [$admin, 'updateUserEmail']);
             Route::get('/orders', [$admin, 'orders']);
             Route::post('/orders/phone-pickup/locate', [$admin, 'locatePhonePickup']);
