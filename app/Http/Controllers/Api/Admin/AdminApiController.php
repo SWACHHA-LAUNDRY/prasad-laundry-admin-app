@@ -357,7 +357,12 @@ class AdminApiController extends Controller
 
     public function clients()
     {
-        return response()->json(['data' => Client::with('user')->latest()->get()]);
+        return response()->json([
+            'data' => Client::with([
+                'user:id,name,email,phone',
+                'addresses' => fn ($query) => $query->orderByDesc('is_default')->orderBy('id'),
+            ])->latest()->get(),
+        ]);
     }
 
     public function users()
@@ -440,6 +445,112 @@ class AdminApiController extends Controller
             'data' => $client->load('user'),
             'message' => 'Client created (default password: password)',
         ], 201);
+    }
+
+    public function updateClient(Request $request, Client $client)
+    {
+        $client->load('user');
+        abort_unless($client->user, 422, 'This client has no login.');
+
+        $data = $request->validate([
+            'name' => 'required|string|max:120',
+            'email' => ['required', 'email', 'max:190', Rule::unique('users', 'email')->ignore($client->user_id)],
+            'phone' => ['nullable', 'string', 'max:20', Rule::unique('users', 'phone')->ignore($client->user_id)],
+            'client_type' => 'required|in:retail,commercial',
+            'company_name' => 'nullable|string|max:120',
+            'gstin' => 'nullable|string|max:20',
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $phone = trim((string) ($data['phone'] ?? ''));
+        $phone = $phone === '' ? null : $phone;
+
+        DB::transaction(function () use ($client, $data, $email, $phone) {
+            $user = $client->user;
+            $previousEmail = $user->email;
+            $previousPhone = $user->phone;
+
+            $user->name = trim($data['name']);
+            $user->email = $email;
+            $user->phone = $phone;
+            if ($previousEmail !== $email) {
+                $user->email_verified_at = null;
+            }
+            if ($previousPhone !== $phone) {
+                $user->phone_verified_at = null;
+            }
+            $user->save();
+
+            if ($previousEmail !== $email) {
+                DB::table('password_reset_tokens')->where('email', $previousEmail)->delete();
+            }
+
+            $client->client_type = $data['client_type'];
+            $client->company_name = trim((string) ($data['company_name'] ?? '')) ?: null;
+            $client->gstin = strtoupper(trim((string) ($data['gstin'] ?? ''))) ?: null;
+            $client->save();
+        });
+
+        return response()->json([
+            'data' => $client->fresh(['user:id,name,email,phone', 'addresses']),
+            'message' => 'Client details updated.',
+        ]);
+    }
+
+    public function updateClientAddress(Request $request, Client $client, ClientAddress $address)
+    {
+        abort_unless((int) $address->client_id === (int) $client->id, 404);
+
+        $data = $request->validate([
+            'label' => 'nullable|string|max:60',
+            'address_line' => 'required|string|max:255',
+            'city' => 'nullable|string|max:80',
+            'pin_code' => 'nullable|string|max:12',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
+            'is_default' => 'nullable|boolean',
+        ]);
+
+        $moved = trim((string) $address->address_line) !== trim($data['address_line'])
+            || trim((string) $address->city) !== trim((string) ($data['city'] ?? ''))
+            || trim((string) $address->pin_code) !== trim((string) ($data['pin_code'] ?? ''));
+
+        $latitude = $data['latitude'] ?? null;
+        $longitude = $data['longitude'] ?? null;
+        if (($latitude === null || $longitude === null) && ($moved || $address->latitude === null || $address->longitude === null)) {
+            $point = app(\App\Services\ApproximateLocation::class)->lookup(
+                $data['address_line'],
+                $data['city'] ?? null,
+                $data['pin_code'] ?? null,
+            );
+            $latitude = $point['latitude'] ?? null;
+            $longitude = $point['longitude'] ?? null;
+        } elseif ($latitude === null || $longitude === null) {
+            $latitude = $address->latitude;
+            $longitude = $address->longitude;
+        }
+
+        DB::transaction(function () use ($client, $address, $data, $latitude, $longitude) {
+            if (! empty($data['is_default'])) {
+                $client->addresses()->update(['is_default' => false]);
+            }
+
+            $address->fill([
+                'label' => trim((string) ($data['label'] ?? '')) ?: null,
+                'address_line' => trim($data['address_line']),
+                'city' => trim((string) ($data['city'] ?? '')) ?: null,
+                'pin_code' => trim((string) ($data['pin_code'] ?? '')) ?: null,
+                'latitude' => $latitude,
+                'longitude' => $longitude,
+                'is_default' => ! empty($data['is_default']) ? true : $address->is_default,
+            ]);
+            $address->save();
+        });
+
+        return response()->json([
+            'data' => $address->fresh(),
+            'message' => 'Address updated.',
+        ]);
     }
 
     public function orders()

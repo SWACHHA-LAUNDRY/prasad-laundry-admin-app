@@ -76,6 +76,42 @@ class AuthController extends Controller
         return response()->json($request->user()->load('clientProfile.addresses'));
     }
 
+    public function updateProfile(Request $request)
+    {
+        $user = $request->user();
+        $data = $request->validate([
+            'name' => 'required|string|max:120',
+            'email' => ['required', 'email', 'max:190', \Illuminate\Validation\Rule::unique('users', 'email')->ignore($user->id)],
+            'company_name' => 'nullable|string|max:120',
+        ]);
+
+        $email = strtolower(trim($data['email']));
+        $previous = $user->email;
+
+        DB::transaction(function () use ($user, $data, $email, $previous) {
+            $user->name = trim($data['name']);
+            $user->email = $email;
+            if ($previous !== $email) {
+                $user->email_verified_at = null;
+            }
+            $user->save();
+
+            if ($previous !== $email) {
+                DB::table('password_reset_tokens')->where('email', $previous)->delete();
+            }
+
+            if ($user->role === 'client' && $user->clientProfile && array_key_exists('company_name', $data)) {
+                $user->clientProfile->company_name = trim((string) ($data['company_name'] ?? '')) ?: null;
+                $user->clientProfile->save();
+            }
+        });
+
+        return response()->json([
+            'user' => $user->fresh()->load('clientProfile.addresses'),
+            'message' => 'Profile updated.',
+        ]);
+    }
+
     public function logout(Request $request)
     {
         $request->user()->currentAccessToken()->delete();

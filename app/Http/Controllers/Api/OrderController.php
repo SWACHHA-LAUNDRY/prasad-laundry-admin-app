@@ -38,7 +38,7 @@ class OrderController extends Controller
             $order->refresh();
         }
 
-        return response()->json($order->load(['items.item', 'items.service', 'address', 'invoice', 'payments', 'client.user', 'rider']));
+        return response()->json($order->load(['items.item', 'items.service', 'address', 'invoice', 'payments', 'client.user', 'rider', 'tags']));
     }
 
     public function quoteCoupon(Request $request)

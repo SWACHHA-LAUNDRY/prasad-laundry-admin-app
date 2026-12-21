@@ -31,6 +31,7 @@ Route::prefix('v1')->group(function () {
 
     Route::middleware('auth:sanctum')->group(function () {
         Route::get('/auth/me', [AuthController::class, 'me']);
+        Route::patch('/auth/profile', [AuthController::class, 'updateProfile']);
         Route::post('/auth/logout', [AuthController::class, 'logout']);
         Route::post('/auth/verify-phone', [AuthController::class, 'verifyPhone']);
 
@@ -38,6 +39,8 @@ Route::prefix('v1')->group(function () {
 
         Route::get('/addresses', [AddressController::class, 'index']);
         Route::post('/addresses', [AddressController::class, 'store']);
+        Route::post('/addresses/locate', [AddressController::class, 'locate']);
+        Route::patch('/addresses/{address}', [AddressController::class, 'update']);
 
         Route::get('/orders', [OrderController::class, 'index']);
         Route::post('/orders', [OrderController::class, 'store']);
@@ -92,6 +95,8 @@ Route::prefix('v1')->group(function () {
             Route::patch('/coupons/{coupon}', [$admin, 'updateCoupon']);
             Route::get('/clients', [$admin, 'clients']);
             Route::post('/clients', [$admin, 'storeClient']);
+            Route::patch('/clients/{client}', [$admin, 'updateClient']);
+            Route::patch('/clients/{client}/addresses/{address}', [$admin, 'updateClientAddress']);
             Route::get('/users', [$admin, 'users']);
             Route::patch('/users/{user}/email', [$admin, 'updateUserEmail']);
             Route::get('/orders', [$admin, 'orders']);
