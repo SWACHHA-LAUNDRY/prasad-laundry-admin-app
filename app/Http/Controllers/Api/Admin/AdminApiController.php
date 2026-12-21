@@ -645,7 +645,6 @@ class AdminApiController extends Controller
             'longitude' => 'nullable|numeric|between:-180,180',
             'is_default' => 'nullable|boolean',
         ]);
-
         $moved = trim((string) $address->address_line) !== trim($data['address_line'])
             || trim((string) $address->city) !== trim((string) ($data['city'] ?? ''))
             || trim((string) $address->pin_code) !== trim((string) ($data['pin_code'] ?? ''));
@@ -666,8 +665,9 @@ class AdminApiController extends Controller
         }
 
         DB::transaction(function () use ($client, $address, $data, $latitude, $longitude) {
-            if (! empty($data['is_default'])) {
-                $client->addresses()->update(['is_default' => false]);
+            $makeDefault = ! empty($data['is_default']);
+            if ($makeDefault) {
+                $client->addresses()->where('id', '!=', $address->id)->update(['is_default' => false]);
             }
 
             $address->fill([
@@ -677,7 +677,7 @@ class AdminApiController extends Controller
                 'pin_code' => trim((string) ($data['pin_code'] ?? '')) ?: null,
                 'latitude' => $latitude,
                 'longitude' => $longitude,
-                'is_default' => ! empty($data['is_default']) ? true : $address->is_default,
+                'is_default' => $makeDefault ? true : $address->is_default,
             ]);
             $address->save();
         });

@@ -93,8 +93,9 @@ class AddressController extends Controller
             $longitude = $address->longitude;
         }
 
-        if (! empty($data['is_default'])) {
-            $client->addresses()->update(['is_default' => false]);
+        $makeDefault = ! empty($data['is_default']);
+        if ($makeDefault) {
+            $client->addresses()->where('id', '!=', $address->id)->update(['is_default' => false]);
         }
 
         $address->fill([
@@ -104,7 +105,7 @@ class AddressController extends Controller
             'pin_code' => trim((string) ($data['pin_code'] ?? '')) ?: null,
             'latitude' => $latitude,
             'longitude' => $longitude,
-            'is_default' => ! empty($data['is_default']) ? true : $address->is_default,
+            'is_default' => $makeDefault ? true : $address->is_default,
         ]);
         $address->save();
 
