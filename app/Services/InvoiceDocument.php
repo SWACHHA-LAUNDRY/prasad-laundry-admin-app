@@ -16,7 +16,13 @@ class InvoiceDocument
     {
         return DB::transaction(function () use ($order, $notes) {
             $order = app(OrderPricing::class)->ensurePriced($order->fresh(['invoice', 'items', 'client']));
-            $amounts = $this->gstAmounts($order);
+            $rate = $order->invoice
+                ? GstRate::forInvoice($order->invoice)
+                : GstRate::forOrder($order);
+            $inclusive = $order->invoice
+                ? GstRate::inclusiveForInvoice($order->invoice)
+                : GstRate::inclusiveForOrder($order);
+            $amounts = $this->gstAmounts($order, $rate, $inclusive);
 
             $invoice = $order->invoice;
             if (! $invoice) {
@@ -24,11 +30,19 @@ class InvoiceDocument
                     'order_id' => $order->id,
                     'invoice_number' => 'INV-'.$order->order_number,
                     'taxable_amount' => $amounts['taxable'],
+                    'gst_rate' => $amounts['rate'],
+                    'gst_inclusive' => $amounts['inclusive'],
+                    'discount_amount' => $amounts['discount'],
                     'cgst_amount' => $amounts['cgst'],
                     'sgst_amount' => $amounts['sgst'],
                     'igst_amount' => 0,
                     'total_amount' => $amounts['total'],
                 ]);
+                $order->gst_rate = $amounts['rate'];
+                $order->gst_inclusive = $amounts['inclusive'];
+                $order->tax_amount = $amounts['tax'];
+                $order->total_amount = $amounts['total'];
+                $order->save();
             }
 
             $this->syncUnpaidInvoice($order->fresh(['invoice', 'items']));
@@ -108,24 +122,38 @@ class InvoiceDocument
             return;
         }
 
-        $taxable = $order->items->isNotEmpty()
+        $gross = $order->items->isNotEmpty()
             ? round((float) $order->items->sum('total_price'), 2)
             : round((float) $order->subtotal, 2);
-        if ($taxable <= 0) {
+        if ($gross <= 0) {
             return;
         }
 
-        $order = app(OrderPricing::class)->ensurePriced($order);
-        $amounts = $this->gstAmounts($order);
+        $invoice = $order->invoice;
+        $rate = GstRate::forInvoice($invoice);
+        $inclusive = GstRate::inclusiveForInvoice($invoice);
+        if ($invoice->gst_rate === null || $invoice->gst_inclusive === null) {
+            $invoice->gst_rate = $rate;
+            $invoice->gst_inclusive = $inclusive;
+            $invoice->save();
+        }
+        $order = app(OrderPricing::class)->ensurePriced($order->fresh(['invoice', 'items', 'client']));
+        $amounts = $this->gstAmounts($order, $rate, $inclusive);
         $invoice = $order->invoice;
         $invoiceCurrent = abs((float) $invoice->taxable_amount - $amounts['taxable']) < 0.01
+            && abs((float) ($invoice->discount_amount ?? 0) - $amounts['discount']) < 0.01
             && abs((float) $invoice->cgst_amount - $amounts['cgst']) < 0.01
             && abs((float) $invoice->sgst_amount - $amounts['sgst']) < 0.01
-            && abs((float) $invoice->total_amount - $amounts['total']) < 0.01;
+            && abs((float) $invoice->total_amount - $amounts['total']) < 0.01
+            && abs((float) ($invoice->gst_rate ?? $rate) - $rate) < 0.01
+            && GstRate::inclusiveForInvoice($invoice) === $inclusive;
 
         if (! $invoiceCurrent) {
             $invoice->fill([
                 'taxable_amount' => $amounts['taxable'],
+                'gst_rate' => $rate,
+                'gst_inclusive' => $inclusive,
+                'discount_amount' => $amounts['discount'],
                 'cgst_amount' => $amounts['cgst'],
                 'sgst_amount' => $amounts['sgst'],
                 'igst_amount' => 0,
@@ -145,18 +173,22 @@ class InvoiceDocument
         }
     }
 
-    /** @return array{taxable: float, cgst: float, sgst: float, total: float} */
-    private function gstAmounts(Order $order): array
+    /** @return array{taxable: float, discount: float, rate: float, inclusive: bool, tax: float, cgst: float, sgst: float, total: float} */
+    private function gstAmounts(Order $order, float $rate, bool $inclusive): array
     {
-        $taxable = round((float) $order->subtotal, 2);
-        $cgst = round($taxable * 0.09, 2);
-        $sgst = round($taxable * 0.09, 2);
+        $discount = round((float) $order->discount_amount, 2);
+        $amount = round(max(0, (float) $order->subtotal - $discount), 2);
+        $split = GstRate::compute($amount, $rate, $inclusive);
 
         return [
-            'taxable' => $taxable,
-            'cgst' => $cgst,
-            'sgst' => $sgst,
-            'total' => round($taxable + $cgst + $sgst, 2),
+            'taxable' => $split['taxable'],
+            'discount' => $discount,
+            'rate' => $split['rate'],
+            'inclusive' => $split['inclusive'],
+            'tax' => $split['tax'],
+            'cgst' => $split['cgst'],
+            'sgst' => $split['sgst'],
+            'total' => $split['total'],
         ];
     }
 
@@ -203,6 +235,25 @@ class InvoiceDocument
             ]]);
         }
 
+        $gross = round((float) $lines->sum('amount'), 2);
+        $taxable = round((float) $invoice->taxable_amount, 2);
+        if ($gross > 0 && abs($gross - $taxable) >= 0.01) {
+            $scaled = [];
+            $running = 0.0;
+            foreach ($lines->values() as $index => $line) {
+                $amount = $index === $lines->count() - 1
+                    ? round($taxable - $running, 2)
+                    : round(((float) $line['amount'] / $gross) * $taxable, 2);
+                $running = round($running + $amount, 2);
+                $qty = (float) $line['quantity'] ?: 1;
+                $scaled[] = array_merge($line, [
+                    'rate' => round($amount / $qty, 2),
+                    'amount' => $amount,
+                ]);
+            }
+            $lines = collect($scaled);
+        }
+
         $cgst = round((float) $invoice->cgst_amount, 2);
         $sgst = round((float) $invoice->sgst_amount, 2);
         $igst = round((float) $invoice->igst_amount, 2);
@@ -231,7 +282,14 @@ class InvoiceDocument
                 'address' => trim(($order->address?->address_line ?: '').' '.($order->address?->city ?: '')),
             ],
             'lines' => $lines,
+            'gross_amount' => round((float) $invoice->taxable_amount, 2),
+            'discount_amount' => 0,
+            'coupon_code' => null,
             'taxable_amount' => round((float) $invoice->taxable_amount, 2),
+            'gst_rate' => GstRate::forInvoice($invoice),
+            'gst_inclusive' => GstRate::inclusiveForInvoice($invoice),
+            'cgst_rate' => round(GstRate::forInvoice($invoice) / 2, 2),
+            'sgst_rate' => round(GstRate::forInvoice($invoice) / 2, 2),
             'cgst_amount' => $cgst,
             'sgst_amount' => $sgst,
             'igst_amount' => $igst,

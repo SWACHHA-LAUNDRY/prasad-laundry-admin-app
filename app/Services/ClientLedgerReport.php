@@ -37,11 +37,16 @@ class ClientLedgerReport
 
         $bills = 0.0;
         $collected = 0.0;
-        $lines = $rows->map(function (ClientLedger $row) use (&$bills, &$collected) {
+        $writtenOff = 0.0;
+        $books = app(EmployeeBooks::class);
+        $lines = $rows->map(function (ClientLedger $row) use (&$bills, &$collected, &$writtenOff, $books) {
             $amount = round((float) $row->amount, 2);
             $isBill = $row->transaction_type === 'debit';
+            $isWriteOff = ! $isBill && $books->isWriteOff($row);
             if ($isBill) {
                 $bills += $amount;
+            } elseif ($isWriteOff) {
+                $writtenOff += $amount;
             } else {
                 $collected += $amount;
             }
@@ -52,20 +57,22 @@ class ClientLedgerReport
                 'created_at' => optional($row->created_at)?->toIso8601String(),
                 'order_number' => $row->order?->order_number,
                 'type' => $row->transaction_type,
-                'particular' => $row->notes ?: ($isBill ? 'Bill' : 'Collection'),
+                'particular' => $row->notes ?: ($isBill ? 'Bill' : ($isWriteOff ? 'Write-off' : 'Collection')),
                 'mode' => $row->payment_mode,
                 'bill_amount' => $isBill ? $amount : 0,
-                'collected_amount' => $isBill ? 0 : $amount,
+                'collected_amount' => (! $isBill && ! $isWriteOff) ? $amount : 0,
+                'write_off_amount' => $isWriteOff ? $amount : 0,
                 'balance' => round((float) $row->balance, 2),
             ];
         })->values();
 
         $bills = round($bills, 2);
         $collected = round($collected, 2);
+        $writtenOff = round($writtenOff, 2);
         $closing = $rows->isNotEmpty()
             ? round((float) $rows->last()->balance, 2)
             : $opening;
-        $expected = round($opening + $bills - $collected, 2);
+        $expected = round($opening + $bills - $collected - $writtenOff, 2);
         $difference = round($closing - $expected, 2);
 
         return [
@@ -82,6 +89,7 @@ class ClientLedgerReport
             'opening_balance' => $opening,
             'bill_amount' => $bills,
             'collected_amount' => $collected,
+            'write_off_amount' => $writtenOff,
             'closing_balance' => $closing,
             'expected_closing' => $expected,
             'difference' => $difference,

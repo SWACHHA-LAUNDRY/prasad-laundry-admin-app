@@ -91,12 +91,14 @@ class MasterController extends Controller
             'notes' => 'nullable|string',
         ]);
 
+        $effectiveFrom = app(\App\Services\RateBook::class)->today();
         $rate = Rate::query()->updateOrCreate(
             [
                 'item_id' => $data['item_id'],
                 'service_id' => $data['service_id'],
                 'client_type' => $data['client_type'],
                 'unit_id' => $data['unit_id'],
+                'effective_from' => $effectiveFrom,
             ],
             ['base_price' => $data['base_price'], 'is_active' => true]
         );

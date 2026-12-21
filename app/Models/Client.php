@@ -7,11 +7,24 @@ use Illuminate\Database\Eloquent\Model;
 class Client extends Model
 {
     protected $fillable = [
-        'user_id', 'client_code', 'client_type', 'company_name', 'gstin', 'pan',
+        'user_id', 'client_code', 'client_type', 'discount_percent', 'company_name', 'gstin', 'pan',
         'credit_limit', 'billing_frequency', 'preferred_payment_mode',
     ];
 
-    protected $casts = ['credit_limit' => 'decimal:2'];
+    protected $casts = [
+        'credit_limit' => 'decimal:2',
+        'discount_percent' => 'decimal:2',
+    ];
+
+    public function discountPercent(): float
+    {
+        return round(min(30, max(0, (float) $this->discount_percent)), 2);
+    }
+
+    public function payablePrice(float $listPrice): float
+    {
+        return round($listPrice * (1 - ($this->discountPercent() / 100)), 2);
+    }
 
     protected static function booted(): void
     {

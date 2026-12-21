@@ -7,11 +7,12 @@ use Illuminate\Database\Eloquent\Model;
 class Employee extends Model
 {
     protected $fillable = [
-        'name', 'phone', 'department', 'basic_labour_rate', 'join_date', 'is_active',
+        'name', 'phone', 'department', 'basic_labour_rate', 'overtime_rate', 'join_date', 'is_active',
     ];
 
     protected $casts = [
         'basic_labour_rate' => 'decimal:2',
+        'overtime_rate' => 'decimal:2',
         'join_date' => 'date',
         'is_active' => 'boolean',
     ];
@@ -29,5 +30,10 @@ class Employee extends Model
     public function payments()
     {
         return $this->hasMany(EmployeeDailyPayment::class);
+    }
+
+    public function wagePayments()
+    {
+        return $this->hasMany(EmployeeWagePayment::class);
     }
 }

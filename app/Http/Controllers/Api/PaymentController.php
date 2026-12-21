@@ -21,7 +21,8 @@ class PaymentController extends Controller
         ]);
 
         $order = Order::findOrFail($data['order_id']);
-        $key = SystemSetting::getValue('razorpay_key_id', '');
+        $mode = SystemSetting::getValue('razorpay_mode', 'sandbox') === 'production' ? 'production' : 'sandbox';
+        $key = SystemSetting::getValue('razorpay_'.$mode.'_key_id', '') ?: SystemSetting::getValue('razorpay_key_id', '');
 
         // Shared-hosting friendly stub order id until live Razorpay keys are set
         $gatewayOrderId = 'order_' . Str::lower(Str::random(14));

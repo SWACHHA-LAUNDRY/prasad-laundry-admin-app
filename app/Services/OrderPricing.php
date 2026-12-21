@@ -11,9 +11,17 @@ class OrderPricing
 {
     public function ensurePriced(Order $order): Order
     {
-        $order->loadMissing(['client', 'items.item', 'items.service']);
+        $order->loadMissing(['client', 'items.item', 'items.service', 'invoice']);
 
         if ($this->taxIsCurrent($order)) {
+            $needsDiscount = (float) $order->subtotal > 0 && (float) $order->discount_amount <= 0 && (
+                $order->coupon_code
+                || (! $order->invoice && $order->client && $order->client->discountPercent() > 0)
+            );
+            if ($needsDiscount) {
+                return $this->applyGst($order, (float) $order->subtotal);
+            }
+
             return $order;
         }
 
@@ -60,21 +68,31 @@ class OrderPricing
     private function taxIsCurrent(Order $order): bool
     {
         $subtotal = round((float) $order->subtotal, 2);
+        $discount = round((float) $order->discount_amount, 2);
+        $amount = round(max(0, $subtotal - $discount), 2);
         $tax = round((float) $order->tax_amount, 2);
         $total = round((float) $order->total_amount, 2);
+        $expected = GstRate::compute($amount, GstRate::forOrder($order), GstRate::inclusiveForOrder($order));
 
         return $subtotal > 0
-            && abs($tax - round($subtotal * 0.18, 2)) < 0.02
-            && abs($total - round($subtotal + $tax, 2)) < 0.02;
+            && abs($tax - $expected['tax']) < 0.02
+            && abs($total - $expected['total']) < 0.02;
     }
 
     private function applyGst(Order $order, float $subtotal): Order
     {
         $subtotal = round($subtotal, 2);
-        $tax = round($subtotal * 0.18, 2);
         $order->subtotal = $subtotal;
-        $order->tax_amount = $tax;
-        $order->total_amount = round($subtotal + $tax, 2);
+        $order->save();
+        $order = app(CouponOffer::class)->applyToOrder($order->fresh(['client']));
+        $discount = round((float) $order->discount_amount, 2);
+        $amount = round(max(0, $subtotal - $discount), 2);
+        $split = GstRate::compute($amount, GstRate::forOrder($order), GstRate::inclusiveForOrder($order));
+        $order->subtotal = $subtotal;
+        $order->gst_rate = $split['rate'];
+        $order->gst_inclusive = $split['inclusive'];
+        $order->tax_amount = $split['tax'];
+        $order->total_amount = $split['total'];
         $order->save();
 
         return $order->fresh(['client', 'items.item', 'items.service']);
@@ -83,8 +101,13 @@ class OrderPricing
     /** @return list<array{item_id:int,service_id:int,unit_id:?int,quantity:float,unit_price:float,total_price:float}> */
     private function linesFor(Order $order): array
     {
+        $type = $order->client?->client_type ?: 'retail';
         $service = Service::query()->where('code', 'WASH_FOLD')->first()
             ?: Service::query()->where('is_active', true)->first();
+        if (! $service || ! app(RateBook::class)->offered($service, $type)) {
+            $service = Service::query()->where('is_active', true)->orderBy('name')->get()
+                ->first(fn (Service $row) => app(RateBook::class)->offered($row, $type));
+        }
         if (! $service) {
             return [];
         }
@@ -147,23 +170,17 @@ class OrderPricing
     private function rateFor(Order $order, int $itemId, int $serviceId): ?Rate
     {
         $type = $order->client?->client_type ?: 'retail';
-        $rate = Rate::query()
-            ->where('item_id', $itemId)
-            ->where('service_id', $serviceId)
-            ->where('client_type', $type)
-            ->where('is_active', true)
-            ->first();
 
-        if ($rate || $type === 'retail') {
-            return $rate;
+        return app(RateBook::class)->rateFor($itemId, $serviceId, $type, $this->billingDate($order));
+    }
+
+    private function billingDate(Order $order): string
+    {
+        if ($order->invoice?->created_at) {
+            return $order->invoice->created_at->timezone(config('app.timezone'))->toDateString();
         }
 
-        return Rate::query()
-            ->where('item_id', $itemId)
-            ->where('service_id', $serviceId)
-            ->where('client_type', 'retail')
-            ->where('is_active', true)
-            ->first();
+        return app(RateBook::class)->today();
     }
 
     private function matchItem(string $name): ?Item

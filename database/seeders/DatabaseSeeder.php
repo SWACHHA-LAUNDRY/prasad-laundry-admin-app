@@ -249,11 +249,11 @@ class DatabaseSeeder extends Seeder
         Unit::query()->updateOrCreate(['code' => 'PAIR'], ['name' => 'Pairs', 'allows_decimal' => false, 'is_active' => true]);
 
         $services = [
-            ['code' => 'WASH_FOLD', 'name' => 'Wash & Fold', 'tat_hours' => 24],
-            ['code' => 'WASH_IRON', 'name' => 'Wash & Iron', 'tat_hours' => 24],
-            ['code' => 'DRY_CLEAN', 'name' => 'Dry Cleaning', 'tat_hours' => 48],
-            ['code' => 'STEAM_PRESS', 'name' => 'Steam Press', 'tat_hours' => 12],
-            ['code' => 'SHOE_CARE', 'name' => 'Shoe Care', 'tat_hours' => 48],
+            ['code' => 'WASH_FOLD', 'name' => 'Wash & Fold', 'tat_hours' => 24, 'public_blurb' => 'Everyday clothes washed, dried, and folded, ready for the cupboard.'],
+            ['code' => 'WASH_IRON', 'name' => 'Wash & Iron', 'tat_hours' => 24, 'public_blurb' => 'Washed and pressed so shirts and formals are ready to wear.'],
+            ['code' => 'DRY_CLEAN', 'name' => 'Dry Cleaning', 'tat_hours' => 48, 'public_blurb' => 'Gentle care for suits, sarees, and delicate fabrics.'],
+            ['code' => 'STEAM_PRESS', 'name' => 'Steam Press', 'tat_hours' => 12, 'public_blurb' => 'Steam finish for clothes that only need pressing.'],
+            ['code' => 'SHOE_CARE', 'name' => 'Shoe Care', 'tat_hours' => 48, 'public_blurb' => 'Sports shoes cleaned and refreshed.'],
         ];
         foreach ($services as $s) {
             Service::query()->updateOrCreate(['code' => $s['code']], $s + ['is_active' => true]);

@@ -65,7 +65,7 @@ class InvoiceController extends Controller
         $client = $this->clientFor($request);
         app(InvoiceDocument::class)->syncClient((int) $client->id);
         $invoices = Invoice::query()
-            ->with('order:id,order_number,payment_status,client_id')
+            ->with('order:id,order_number,payment_status,client_id,coupon_code,discount_amount,subtotal,tax_amount')
             ->whereHas('order', fn ($query) => $query->where('client_id', $client->id))
             ->latest()
             ->get();

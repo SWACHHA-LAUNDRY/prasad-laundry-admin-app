@@ -5,7 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Models\PlantQueueLog;
-use App\Models\Rate;
+use App\Models\Service;
+use App\Services\CouponOffer;
+use App\Services\RateBook;
 use App\Support\Money;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -39,6 +41,31 @@ class OrderController extends Controller
         return response()->json($order->load(['items.item', 'items.service', 'address', 'invoice', 'payments', 'client.user', 'rider']));
     }
 
+    public function quoteCoupon(Request $request)
+    {
+        $client = $request->user()?->clientProfile;
+        abort_unless($client, 403, 'Client profile required');
+        $data = $request->validate([
+            'coupon_code' => 'required|string|max:40',
+            'subtotal' => 'required|numeric|min:0',
+        ]);
+
+        return response()->json(app(CouponOffer::class)->quote($data['coupon_code'], $client, (float) $data['subtotal']));
+    }
+
+    public function autoCoupon(Request $request)
+    {
+        $client = $request->user()?->clientProfile;
+        abort_unless($client, 403, 'Client profile required');
+        $data = $request->validate([
+            'subtotal' => 'required|numeric|min:0',
+        ]);
+
+        return response()->json([
+            'data' => app(CouponOffer::class)->autoQuote($client, (float) $data['subtotal']),
+        ]);
+    }
+
     public function store(Request $request)
     {
         $user = $request->user();
@@ -57,28 +84,28 @@ class OrderController extends Controller
             'items.*.item_id' => 'required_with:items|exists:items,id',
             'items.*.service_id' => 'required_with:items|exists:services,id',
             'items.*.quantity' => 'required_with:items|numeric|min:0.01',
+            'coupon_code' => 'nullable|string|max:40',
         ]);
 
-        $order = DB::transaction(function () use ($data, $client) {
+        $couponCode = strtoupper(trim((string) ($data['coupon_code'] ?? '')));
+        if ($couponCode !== '') {
+            app(CouponOffer::class)->assertAvailable($couponCode, $client);
+        }
+
+        $order = DB::transaction(function () use ($data, $client, $couponCode) {
             $subtotal = 0;
             $lines = [];
+            $rates = app(RateBook::class);
+            $clientType = $client->client_type ?: 'retail';
 
             if (($data['booking_mode'] ?? 'direct') === 'itemized' && !empty($data['items'])) {
                 foreach ($data['items'] as $line) {
-                    $rate = Rate::query()
-                        ->where('item_id', $line['item_id'])
-                        ->where('service_id', $line['service_id'])
-                        ->where('client_type', $client->client_type)
-                        ->where('is_active', true)
-                        ->first()
-                        ?: Rate::query()
-                            ->where('item_id', $line['item_id'])
-                            ->where('service_id', $line['service_id'])
-                            ->where('client_type', 'retail')
-                            ->where('is_active', true)
-                            ->first();
+                    $service = Service::query()->find($line['service_id']);
+                    abort_unless($rates->offered($service, $clientType), 422, 'This service is not available for this client.');
+                    $rate = $rates->rateFor((int) $line['item_id'], (int) $line['service_id'], $clientType, $rates->today());
+                    abort_unless($rate, 422, 'No price is set for this item and service.');
 
-                    $unitPrice = $rate?->base_price ?? 0;
+                    $unitPrice = $rate->base_price;
                     $total = round($unitPrice * $line['quantity'], 2);
                     $subtotal += $total;
                     $lines[] = [
@@ -92,9 +119,6 @@ class OrderController extends Controller
                 }
             }
 
-            $tax = round($subtotal * 0.18, 2);
-            $total = round($subtotal + $tax, 2);
-
             $order = Order::create([
                 'order_number' => 'ORD-' . now()->format('ymd') . '-' . Str::upper(Str::random(4)),
                 'client_id' => $client->id,
@@ -107,17 +131,51 @@ class OrderController extends Controller
                 'care_instructions' => $data['care_instructions'] ?? null,
                 'identification_tag' => $data['identification_tag'] ?? null,
                 'subtotal' => $subtotal,
-                'tax_amount' => $tax,
-                'total_amount' => $total,
+                'tax_amount' => 0,
+                'gst_rate' => \App\Services\GstRate::current(),
+                'gst_inclusive' => \App\Services\GstRate::currentInclusive(),
+                'total_amount' => 0,
                 'payment_status' => 'pending',
                 'payment_mode' => $data['payment_mode'] ?? 'COD',
+                'coupon_code' => $couponCode !== '' ? $couponCode : null,
+                'discount_amount' => 0,
             ]);
 
             foreach ($lines as $line) {
                 $order->items()->create($line);
             }
 
-            return $order->load(['items.item', 'items.service', 'address', 'client']);
+            if ($subtotal > 0) {
+                $discount = 0.0;
+                $clientDiscount = $client->discountPercent() > 0
+                    ? round($subtotal * ($client->discountPercent() / 100), 2)
+                    : 0.0;
+                $couponDiscount = 0.0;
+                if ($couponCode !== '') {
+                    $quote = app(CouponOffer::class)->quote($couponCode, $client, $subtotal, $order->id);
+                    $couponDiscount = (float) $quote['discount_amount'];
+                }
+                if ($clientDiscount > $couponDiscount) {
+                    $couponCode = '';
+                    $discount = $clientDiscount;
+                    $order->coupon_code = null;
+                    $order->discount_amount = $discount;
+                    $order->save();
+                } elseif ($couponCode !== '') {
+                    $order = app(CouponOffer::class)->applyToOrder($order->fresh(['client']), true);
+                    $discount = round((float) $order->discount_amount, 2);
+                }
+                $amount = round(max(0, $subtotal - $discount), 2);
+                $split = \App\Services\GstRate::compute($amount, \App\Services\GstRate::current(), \App\Services\GstRate::currentInclusive());
+                $order->discount_amount = $discount;
+                $order->gst_rate = $split['rate'];
+                $order->gst_inclusive = $split['inclusive'];
+                $order->tax_amount = $split['tax'];
+                $order->total_amount = $split['total'];
+                $order->save();
+            }
+
+            return $order->fresh(['items.item', 'items.service', 'address', 'client']);
         });
 
         return response()->json([

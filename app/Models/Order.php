@@ -24,8 +24,9 @@ class Order extends Model
         'piece_confirmed_role', 'piece_confirmed_at', 'care_instructions', 'identification_tag',
         'collection_mode', 'collection_notes', 'collection_items',
         'laundry_collected_at', 'laundry_collected_pieces', 'laundry_handed_at', 'laundry_handed_pieces',
-        'subtotal', 'tax_amount',
-        'total_amount', 'payment_status', 'payment_mode', 'weight_photo_url', 'zone',
+        'subtotal', 'tax_amount', 'gst_rate', 'gst_inclusive',
+        'total_amount', 'payment_status', 'payment_mode', 'coupon_code', 'discount_amount',
+        'weight_photo_url', 'zone',
     ];
 
     protected $casts = [
@@ -38,7 +39,10 @@ class Order extends Model
         'laundry_handed_pieces' => 'integer',
         'collection_items' => 'array',
         'subtotal' => 'decimal:2',
+        'discount_amount' => 'decimal:2',
         'tax_amount' => 'decimal:2',
+        'gst_rate' => 'decimal:2',
+        'gst_inclusive' => 'boolean',
         'total_amount' => 'decimal:2',
     ];
 

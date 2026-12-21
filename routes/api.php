@@ -19,6 +19,7 @@ Route::prefix('v1')->group(function () {
     Route::get('/settings/public', [CatalogController::class, 'settings']);
     Route::get('/brand/favicon', [CatalogController::class, 'favicon']);
     Route::get('/services', [CatalogController::class, 'services']);
+    Route::get('/services/website', [CatalogController::class, 'websiteServices']);
     Route::get('/items', [CatalogController::class, 'items']);
     Route::get('/rates', [CatalogController::class, 'rates']);
 
@@ -40,6 +41,8 @@ Route::prefix('v1')->group(function () {
 
         Route::get('/orders', [OrderController::class, 'index']);
         Route::post('/orders', [OrderController::class, 'store']);
+        Route::post('/coupons/quote', [OrderController::class, 'quoteCoupon']);
+        Route::get('/coupons/auto', [OrderController::class, 'autoCoupon']);
         Route::get('/orders/{order}', [OrderController::class, 'show']);
         Route::get('/orders/{order}/invoice', [InvoiceController::class, 'show']);
         Route::get('/orders/{order}/invoice/pdf', [InvoiceController::class, 'pdf']);
@@ -78,13 +81,21 @@ Route::prefix('v1')->group(function () {
             Route::post('/items', [$admin, 'storeItem']);
             Route::get('/services', [$admin, 'services']);
             Route::post('/services', [$admin, 'storeService']);
+            Route::patch('/services/{service}', [$admin, 'updateService']);
             Route::get('/rates', [$admin, 'rates']);
             Route::post('/rates', [$admin, 'storeRate']);
+            Route::get('/discounts', [$admin, 'discounts']);
+            Route::post('/discounts', [$admin, 'storeDiscount']);
+            Route::patch('/discounts/{client}', [$admin, 'updateDiscount']);
+            Route::get('/coupons', [$admin, 'coupons']);
+            Route::post('/coupons', [$admin, 'storeCoupon']);
+            Route::patch('/coupons/{coupon}', [$admin, 'updateCoupon']);
             Route::get('/clients', [$admin, 'clients']);
             Route::post('/clients', [$admin, 'storeClient']);
             Route::get('/users', [$admin, 'users']);
             Route::patch('/users/{user}/email', [$admin, 'updateUserEmail']);
             Route::get('/orders', [$admin, 'orders']);
+            Route::post('/orders/phone-pickup/locate', [$admin, 'locatePhonePickup']);
             Route::post('/orders/phone-pickup', [$admin, 'storePhonePickup']);
             Route::get('/rider-shifts', [$admin, 'riderShifts']);
             Route::patch('/orders/{order}', [$admin, 'updateOrder']);
@@ -100,10 +111,20 @@ Route::prefix('v1')->group(function () {
             Route::post('/batches/{batch}/move', [$admin, 'moveBatch']);
             Route::get('/employees', [$admin, 'employees']);
             Route::post('/employees', [$admin, 'storeEmployee']);
+            Route::patch('/employees/{employee}', [$admin, 'updateEmployee']);
             Route::get('/labour/sheet', [$admin, 'labourSheet']);
             Route::post('/labour/attendance', [$admin, 'saveAttendance']);
             Route::post('/labour/advance', [$admin, 'saveAdvance']);
             Route::post('/labour/nominate', [$admin, 'nominatePay']);
+            Route::get('/employees/{employee}/khata', [$admin, 'employeeKhata']);
+            Route::get('/employees/{employee}/paid-history/pdf', [$admin, 'employeePaidHistoryPdf']);
+            Route::post('/employees/{employee}/pay', [$admin, 'payWage']);
+            Route::get('/reports', [\App\Http\Controllers\Api\Admin\AdminReportController::class, 'index']);
+            Route::get('/reports/{report}', [\App\Http\Controllers\Api\Admin\AdminReportController::class, 'show']);
+            Route::get('/reports/{report}/excel', [\App\Http\Controllers\Api\Admin\AdminReportController::class, 'excel']);
+            Route::get('/books', [$admin, 'books']);
+            Route::post('/books', [$admin, 'storeVoucher']);
+            Route::get('/profit-loss', [$admin, 'profitLoss']);
             Route::get('/accounts', [$admin, 'accounts']);
             Route::get('/ledger/report', [InvoiceController::class, 'adminReport']);
             Route::get('/ledger/report/pdf', [InvoiceController::class, 'adminReportPdf']);

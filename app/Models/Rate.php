@@ -7,11 +7,12 @@ use Illuminate\Database\Eloquent\Model;
 class Rate extends Model
 {
     protected $fillable = [
-        'item_id', 'service_id', 'client_type', 'unit_id', 'base_price', 'is_active',
+        'item_id', 'service_id', 'client_type', 'unit_id', 'base_price', 'effective_from', 'is_active',
     ];
 
     protected $casts = [
         'base_price' => 'decimal:2',
+        'effective_from' => 'date',
         'is_active' => 'boolean',
     ];
 

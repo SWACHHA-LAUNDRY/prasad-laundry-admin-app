@@ -4,13 +4,17 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Client;
+use App\Models\Coupon;
 use App\Models\ClientAddress;
 use App\Models\ClientLedger;
 use App\Models\Employee;
 use App\Models\EmployeeAdvance;
 use App\Models\EmployeeDailyAttendance;
 use App\Models\EmployeeDailyPayment;
+use App\Models\EmployeeWagePayment;
+use App\Models\BookVoucher;
 use App\Models\Invoice;
+use App\Services\EmployeeBooks;
 use App\Models\Item;
 use App\Models\MenuMain;
 use App\Models\MenuRolegroup;
@@ -27,6 +31,9 @@ use App\Models\SystemSetting;
 use App\Models\Unit;
 use App\Models\User;
 use App\Support\Money;
+use App\Support\WebsiteContent;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -88,7 +95,22 @@ class AdminApiController extends Controller
 
     public function services()
     {
-        return response()->json(['data' => Service::orderBy('name')->get()]);
+        $rates = app(\App\Services\RateBook::class)->currentRates()->groupBy('service_id');
+        $services = Service::orderBy('name')->get()->map(function (Service $service) use ($rates) {
+            $rows = $rates->get($service->id, collect());
+            $retail = $rows->where('client_type', 'retail')->min('base_price');
+            $commercial = $rows->where('client_type', 'commercial')->min('base_price');
+            if ($commercial === null && $service->available_commercial) {
+                $commercial = $retail;
+            }
+
+            return array_merge($service->toArray(), [
+                'retail_from' => $retail !== null ? (float) $retail : null,
+                'commercial_from' => $commercial !== null ? (float) $commercial : null,
+            ]);
+        });
+
+        return response()->json(['data' => $services]);
     }
 
     public function storeService(Request $request)
@@ -97,19 +119,194 @@ class AdminApiController extends Controller
             'code' => 'required|string|unique:services,code',
             'name' => 'required|string',
             'tat_hours' => 'required|integer|min:1',
+            'public_blurb' => 'nullable|string|max:280',
+            'available_retail' => 'nullable|boolean',
+            'available_commercial' => 'nullable|boolean',
+            'show_rate_retail' => 'nullable|boolean',
+            'show_rate_commercial' => 'nullable|boolean',
         ]);
-        $service = Service::create($data + ['is_active' => true]);
+        $retail = $request->boolean('available_retail', true);
+        $commercial = $request->boolean('available_commercial', true);
+        abort_if(! $retail && ! $commercial, 422, 'Keep the service available for retail, commercial, or both.');
+        $service = Service::create([
+            'code' => $data['code'],
+            'name' => $data['name'],
+            'public_blurb' => $data['public_blurb'] ?? null,
+            'tat_hours' => $data['tat_hours'],
+            'is_active' => true,
+            'available_retail' => $retail,
+            'available_commercial' => $commercial,
+            'show_rate_retail' => $request->boolean('show_rate_retail', false),
+            'show_rate_commercial' => $request->boolean('show_rate_commercial', false),
+        ]);
 
         return response()->json(['data' => $service, 'message' => 'Service saved'], 201);
     }
 
-    public function rates()
+    public function updateService(Request $request, Service $service)
+    {
+        $data = $request->validate([
+            'name' => 'required|string',
+            'public_blurb' => 'nullable|string|max:280',
+            'tat_hours' => 'required|integer|min:1',
+            'available_retail' => 'required|boolean',
+            'available_commercial' => 'required|boolean',
+            'show_rate_retail' => 'required|boolean',
+            'show_rate_commercial' => 'required|boolean',
+            'is_active' => 'nullable|boolean',
+        ]);
+        abort_if(! $data['available_retail'] && ! $data['available_commercial'], 422, 'Keep the service available for retail, commercial, or both.');
+        if (! $data['available_retail']) {
+            $data['show_rate_retail'] = false;
+        }
+        if (! $data['available_commercial']) {
+            $data['show_rate_commercial'] = false;
+        }
+        $service->update($data);
+
+        return response()->json(['data' => $service->fresh(), 'message' => 'Service updated']);
+    }
+
+    public function discounts()
+    {
+        $clients = Client::query()->with('user')->orderBy('client_code')->get();
+
+        return response()->json([
+            'data' => $clients->filter(fn (Client $client) => $client->discountPercent() > 0)->map(fn (Client $client) => [
+                'id' => $client->id,
+                'client_code' => $client->client_code,
+                'client_type' => $client->client_type,
+                'name' => $client->company_name ?: $client->user?->name,
+                'discount_percent' => $client->discountPercent(),
+            ])->values(),
+            'clients' => $clients->map(fn (Client $client) => [
+                'id' => $client->id,
+                'client_code' => $client->client_code,
+                'client_type' => $client->client_type,
+                'name' => $client->company_name ?: $client->user?->name,
+                'discount_percent' => $client->discountPercent(),
+            ])->values(),
+        ]);
+    }
+
+    public function storeDiscount(Request $request)
+    {
+        $data = $request->validate([
+            'client_id' => 'required|exists:clients,id',
+            'discount_percent' => 'required|numeric|min:0.01|max:30',
+        ]);
+
+        $client = Client::query()->findOrFail($data['client_id']);
+        $client->discount_percent = $data['discount_percent'];
+        $client->save();
+
+        return response()->json(['data' => $client->fresh('user'), 'message' => 'Discount saved'], 201);
+    }
+
+    public function updateDiscount(Request $request, Client $client)
+    {
+        $data = $request->validate([
+            'discount_percent' => 'required|numeric|min:0|max:30',
+        ]);
+        $client->discount_percent = $data['discount_percent'];
+        $client->save();
+
+        return response()->json(['data' => $client->fresh('user'), 'message' => 'Discount updated']);
+    }
+
+    public function coupons()
     {
         return response()->json([
-            'data' => Rate::with(['item', 'service', 'unit'])->latest()->get(),
+            'data' => Coupon::query()->with('client.user')->latest()->get(),
+            'clients' => Client::query()->with('user')->orderBy('client_code')->get()->map(fn (Client $client) => [
+                'id' => $client->id,
+                'client_code' => $client->client_code,
+                'client_type' => $client->client_type,
+                'name' => $client->company_name ?: $client->user?->name,
+            ]),
+        ]);
+    }
+
+    public function storeCoupon(Request $request)
+    {
+        $data = $this->validatedCoupon($request);
+        $data['code'] = strtoupper($data['code']);
+        $data['min_order_amount'] = $data['min_order_amount'] ?? 0;
+        $data['used_count'] = 0;
+        $data['is_active'] = $request->boolean('is_active', true);
+        $data['auto_apply'] = $request->boolean('auto_apply', false);
+        $data['client_id'] = $data['client_id'] ?? null;
+        $coupon = Coupon::query()->create($data);
+
+        return response()->json(['data' => $coupon, 'message' => 'Coupon saved'], 201);
+    }
+
+    public function updateCoupon(Request $request, Coupon $coupon)
+    {
+        $data = $this->validatedCoupon($request, $coupon->id);
+        $data['code'] = strtoupper($data['code']);
+        $data['min_order_amount'] = $data['min_order_amount'] ?? 0;
+        $data['is_active'] = $request->boolean('is_active', $coupon->is_active);
+        $data['auto_apply'] = $request->boolean('auto_apply', (bool) $coupon->auto_apply);
+        $data['client_id'] = $data['client_id'] ?? null;
+        $coupon->update($data);
+
+        return response()->json(['data' => $coupon->fresh(), 'message' => 'Coupon updated']);
+    }
+
+    private function validatedCoupon(Request $request, ?int $ignoreId = null): array
+    {
+        $request->merge(['code' => strtoupper(trim((string) $request->input('code')))]);
+        $data = $request->validate([
+            'code' => 'required|string|max:40|unique:coupons,code'.($ignoreId ? ','.$ignoreId : ''),
+            'title' => 'required|string|max:120',
+            'discount_type' => 'required|in:percent,amount',
+            'discount_value' => 'required|numeric|min:0.01',
+            'client_type' => 'required|in:all,retail,commercial',
+            'client_id' => 'nullable|exists:clients,id',
+            'auto_apply' => 'nullable|boolean',
+            'min_order_amount' => 'nullable|numeric|min:0',
+            'max_discount' => 'nullable|numeric|min:0',
+            'starts_on' => 'nullable|date',
+            'ends_on' => 'nullable|date|after_or_equal:starts_on',
+            'usage_limit' => 'nullable|integer|min:1',
+            'is_active' => 'nullable|boolean',
+        ]);
+        abort_if($data['discount_type'] === 'percent' && (float) $data['discount_value'] > 100, 422, 'Percent discount cannot be more than 100.');
+
+        return $data;
+    }
+
+    public function rates()
+    {
+        $book = app(\App\Services\RateBook::class);
+        $today = $book->today();
+        $rows = Rate::with(['item', 'service', 'unit'])->orderBy('effective_from')->orderBy('id')->get()->map(function (Rate $rate) use ($book, $today) {
+            $upcoming = $book->upcomingRate((int) $rate->item_id, (int) $rate->service_id, (int) $rate->unit_id, (string) $rate->client_type, $today);
+
+            return array_merge($rate->toArray(), [
+                'effective_from' => optional($rate->effective_from)->toDateString(),
+                'is_current' => optional($rate->effective_from)->toDateString() <= $today,
+                'upcoming_price' => $upcoming?->base_price,
+                'upcoming_from' => optional($upcoming?->effective_from)->toDateString(),
+            ]);
+        });
+
+        return response()->json([
+            'data' => $rows,
+            'current' => $book->currentRates($today)->map(function (Rate $rate) use ($book, $today) {
+                $upcoming = $book->upcomingRate((int) $rate->item_id, (int) $rate->service_id, (int) $rate->unit_id, (string) $rate->client_type, $today);
+
+                return array_merge($rate->toArray(), [
+                    'effective_from' => optional($rate->effective_from)->toDateString(),
+                    'upcoming_price' => $upcoming?->base_price,
+                    'upcoming_from' => optional($upcoming?->effective_from)->toDateString(),
+                ]);
+            }),
             'items' => Item::where('is_active', true)->get(),
             'services' => Service::where('is_active', true)->get(),
             'units' => Unit::where('is_active', true)->get(),
+            'today' => $today,
         ]);
     }
 
@@ -121,14 +318,17 @@ class AdminApiController extends Controller
             'client_type' => 'required|in:retail,commercial',
             'unit_id' => 'required|exists:units,id',
             'base_price' => 'required|numeric|min:0',
+            'effective_from' => 'nullable|date',
             'notes' => 'nullable|string',
         ]);
 
+        $effectiveFrom = $data['effective_from'] ?? app(\App\Services\RateBook::class)->today();
         $existing = Rate::query()->where([
             'item_id' => $data['item_id'],
             'service_id' => $data['service_id'],
             'client_type' => $data['client_type'],
             'unit_id' => $data['unit_id'],
+            'effective_from' => $effectiveFrom,
         ])->first();
 
         $oldPrice = $existing?->base_price;
@@ -139,6 +339,7 @@ class AdminApiController extends Controller
                 'service_id' => $data['service_id'],
                 'client_type' => $data['client_type'],
                 'unit_id' => $data['unit_id'],
+                'effective_from' => $effectiveFrom,
             ],
             ['base_price' => $data['base_price'], 'is_active' => true]
         );
@@ -246,15 +447,36 @@ class AdminApiController extends Controller
         return response()->json([
             'data' => Order::with(['client.user', 'client.addresses', 'address', 'rider', 'tags', 'items.service'])->withCount('tags')->latest()->get(),
             'riders' => User::where('role', 'rider')->where('is_active', true)->get(['id', 'name', 'email', 'phone']),
-            'clients' => Client::with('user:id,name,phone')->orderBy('client_code')->get(['id', 'user_id', 'client_code', 'client_type', 'company_name']),
+            'clients' => Client::with([
+                'user:id,name,phone',
+                'addresses' => fn ($query) => $query->orderByDesc('is_default')->orderBy('id'),
+            ])->orderBy('client_code')->get(['id', 'user_id', 'client_code', 'client_type', 'company_name']),
             'statuses' => Order::STATUSES,
         ]);
+    }
+
+    public function locatePhonePickup(Request $request)
+    {
+        $data = $request->validate([
+            'address_line' => 'required|string|max:255',
+            'city' => 'nullable|string|max:80',
+            'pin_code' => 'nullable|string|max:12',
+        ]);
+
+        $point = app(\App\Services\ApproximateLocation::class)->lookup(
+            $data['address_line'],
+            $data['city'] ?? null,
+            $data['pin_code'] ?? null,
+        );
+
+        return response()->json(['data' => $point]);
     }
 
     public function storePhonePickup(Request $request)
     {
         $data = $request->validate([
             'client_id' => 'nullable|exists:clients,id',
+            'address_id' => 'nullable|exists:client_addresses,id',
             'name' => 'required_without:client_id|nullable|string|max:120',
             'phone' => 'required|string|max:20',
             'client_type' => 'nullable|in:retail,commercial',
@@ -270,7 +492,16 @@ class AdminApiController extends Controller
             'rider_id' => 'nullable|exists:users,id',
         ]);
 
-        $order = DB::transaction(function () use ($data, $request) {
+        $approx = null;
+        if (! isset($data['latitude'], $data['longitude'])) {
+            $approx = app(\App\Services\ApproximateLocation::class)->lookup(
+                $data['address_line'],
+                $data['city'] ?? null,
+                $data['pin_code'] ?? null,
+            );
+        }
+
+        $order = DB::transaction(function () use ($data, $request, $approx) {
             $client = null;
             if (! empty($data['client_id'])) {
                 $client = Client::with('user')->findOrFail($data['client_id']);
@@ -296,16 +527,7 @@ class AdminApiController extends Controller
                 ]);
             }
 
-            $address = ClientAddress::create([
-                'client_id' => $client->id,
-                'label' => 'Phone pickup',
-                'address_line' => $data['address_line'],
-                'city' => $data['city'] ?? null,
-                'pin_code' => $data['pin_code'] ?? null,
-                'latitude' => $data['latitude'] ?? null,
-                'longitude' => $data['longitude'] ?? null,
-                'is_default' => ! $client->addresses()->exists(),
-            ]);
+            $address = $this->phonePickupAddress($client, $data, $approx);
 
             $riderId = $data['rider_id'] ?? null;
             if ($riderId) {
@@ -324,6 +546,8 @@ class AdminApiController extends Controller
                 'care_instructions' => trim('Phone pickup. '.($data['notes'] ?? '')),
                 'subtotal' => 0,
                 'tax_amount' => 0,
+                'gst_rate' => \App\Services\GstRate::current(),
+                'gst_inclusive' => \App\Services\GstRate::currentInclusive(),
                 'total_amount' => 0,
                 'payment_status' => 'pending',
                 'payment_mode' => 'COD',
@@ -344,6 +568,62 @@ class AdminApiController extends Controller
             'data' => $order,
             'message' => 'Phone pickup recorded. The order is ready for pickup.',
         ], 201);
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  array{latitude: float, longitude: float}|null  $approx
+     */
+    private function phonePickupAddress(Client $client, array $data, ?array $approx): ClientAddress
+    {
+        $address = null;
+        if (! empty($data['address_id'])) {
+            $address = ClientAddress::query()
+                ->where('client_id', $client->id)
+                ->where('id', $data['address_id'])
+                ->first();
+            abort_unless($address, 422, 'Choose an address for this client.');
+            $sameAddress = trim((string) $address->address_line) === trim((string) $data['address_line'])
+                && trim((string) $address->city) === trim((string) ($data['city'] ?? ''))
+                && trim((string) $address->pin_code) === trim((string) ($data['pin_code'] ?? ''));
+            if (! $sameAddress) {
+                $address = null;
+            }
+        }
+
+        if (! $address) {
+            $address = $client->addresses()
+                ->where('address_line', trim((string) $data['address_line']))
+                ->get()
+                ->first(function (ClientAddress $row) use ($data) {
+                    return trim((string) $row->city) === trim((string) ($data['city'] ?? ''))
+                        && trim((string) $row->pin_code) === trim((string) ($data['pin_code'] ?? ''));
+                });
+        }
+
+        $latitude = $data['latitude'] ?? $approx['latitude'] ?? null;
+        $longitude = $data['longitude'] ?? $approx['longitude'] ?? null;
+
+        if (! $address) {
+            return ClientAddress::create([
+                'client_id' => $client->id,
+                'label' => 'Phone pickup',
+                'address_line' => $data['address_line'],
+                'city' => $data['city'] ?? null,
+                'pin_code' => $data['pin_code'] ?? null,
+                'latitude' => $latitude,
+                'longitude' => $longitude,
+                'is_default' => ! $client->addresses()->exists(),
+            ]);
+        }
+
+        if (($address->latitude === null || $address->longitude === null) && $latitude !== null && $longitude !== null) {
+            $address->latitude = $latitude;
+            $address->longitude = $longitude;
+            $address->save();
+        }
+
+        return $address;
     }
 
     public function riderShifts(Request $request)
@@ -853,11 +1133,30 @@ class AdminApiController extends Controller
             'phone' => 'nullable|string',
             'department' => 'nullable|string',
             'basic_labour_rate' => 'required|numeric|min:0',
+            'overtime_rate' => 'nullable|numeric|min:0',
             'join_date' => 'nullable|date',
         ]);
+        $data['overtime_rate'] = $data['overtime_rate'] ?? 0;
         $employee = Employee::create($data + ['is_active' => true]);
 
         return response()->json(['data' => $employee, 'message' => 'Employee saved'], 201);
+    }
+
+    public function updateEmployee(Request $request, Employee $employee)
+    {
+        $data = $request->validate([
+            'name' => 'required|string',
+            'phone' => 'nullable|string',
+            'department' => 'nullable|string',
+            'basic_labour_rate' => 'required|numeric|min:0',
+            'overtime_rate' => 'nullable|numeric|min:0',
+            'join_date' => 'nullable|date',
+            'is_active' => 'nullable|boolean',
+        ]);
+        $data['overtime_rate'] = $data['overtime_rate'] ?? 0;
+        $employee->update($data);
+
+        return response()->json(['data' => $employee->fresh(), 'message' => 'Employee updated']);
     }
 
     public function labourSheet(Request $request)
@@ -878,6 +1177,9 @@ class AdminApiController extends Controller
             'rows' => 'required|array',
             'rows.*.employee_id' => 'required|exists:employees,id',
             'rows.*.status' => 'required|in:present,half_day,absent',
+            'rows.*.overtime_hours' => 'nullable|numeric|min:0|max:24',
+            'rows.*.extra_wage' => 'nullable|numeric|min:0',
+            'rows.*.extra_note' => 'nullable|string|max:160',
         ]);
 
         foreach ($data['rows'] as $row) {
@@ -887,12 +1189,17 @@ class AdminApiController extends Controller
                 'half_day' => 0.5,
                 default => 0.0,
             };
+            $overtimeHours = (float) ($row['overtime_hours'] ?? 0);
             EmployeeDailyAttendance::updateOrCreate(
                 ['employee_id' => $employee->id, 'work_date' => $data['work_date']],
                 [
                     'status' => $row['status'],
                     'day_factor' => $factor,
                     'day_payable' => round($employee->basic_labour_rate * $factor, 2),
+                    'overtime_hours' => $overtimeHours,
+                    'overtime_amount' => round($overtimeHours * (float) ($employee->overtime_rate ?? 0), 2),
+                    'extra_wage' => round((float) ($row['extra_wage'] ?? 0), 2),
+                    'extra_note' => $row['extra_note'] ?? null,
                 ]
             );
         }
@@ -955,6 +1262,177 @@ class AdminApiController extends Controller
         return response()->json(['message' => 'Day pay nomination saved']);
     }
 
+    public function employeeKhata(Request $request, Employee $employee)
+    {
+        return response()->json(app(EmployeeBooks::class)->khata(
+            $employee,
+            $request->get('from'),
+            $request->get('to'),
+        ));
+    }
+
+    public function employeePaidHistoryPdf(Request $request, Employee $employee)
+    {
+        $khata = app(EmployeeBooks::class)->khata(
+            $employee,
+            $request->get('from'),
+            $request->get('to'),
+        );
+        $lines = collect($khata['lines'])
+            ->filter(fn (array $line) => ($line['kind'] ?? '') === 'paid' || (float) $line['paid'] > 0)
+            ->values();
+        $site = WebsiteContent::all();
+
+        return Pdf::loadView('pdf.paid-history', [
+            'khata' => $khata,
+            'lines' => $lines,
+            'company' => SystemSetting::getValue('company_legal_name', '') ?: 'SWACHHA Laundry',
+            'address' => $site['site_address'] ?? '',
+            'phone' => $site['site_phone'] ?? '',
+            'printed_on' => now()->timezone('Asia/Kolkata')->format('d-m-Y'),
+        ])->setPaper('a4')->download('paid-history-'.str($employee->name)->slug().'.pdf');
+    }
+
+    public function payWage(Request $request, Employee $employee)
+    {
+        $data = $request->validate([
+            'paid_on' => 'required|date',
+            'amount' => 'required|numeric|min:0.01',
+            'payment_mode' => 'nullable|string|max:40',
+            'note' => 'nullable|string|max:160',
+        ]);
+
+        $row = EmployeeWagePayment::create([
+            'employee_id' => $employee->id,
+            'paid_on' => $data['paid_on'],
+            'amount' => $data['amount'],
+            'payment_mode' => $data['payment_mode'] ?? 'Cash',
+            'note' => $data['note'] ?? null,
+            'created_by' => $request->user()->id,
+        ]);
+
+        return response()->json([
+            'data' => $row,
+            'khata' => app(EmployeeBooks::class)->khata($employee, null, null),
+            'message' => 'Wage payment recorded',
+        ], 201);
+    }
+
+    public function books(Request $request)
+    {
+        return response()->json(app(EmployeeBooks::class)->books($request->get('from'), $request->get('to')));
+    }
+
+    public function profitLoss(Request $request)
+    {
+        return response()->json(app(EmployeeBooks::class)->profitLoss($request->get('from'), $request->get('to')));
+    }
+
+    public function storeVoucher(Request $request)
+    {
+        $data = $request->validate([
+            'voucher_date' => 'required|date',
+            'kind' => 'required|in:receipt,payment,contra,write_off',
+            'amount' => 'required|numeric|min:0.01',
+            'payment_mode' => 'nullable|string|max:40',
+            'account' => 'nullable|in:cash,bank,razorpay',
+            'from_account' => 'nullable|in:cash,bank,razorpay',
+            'to_account' => 'nullable|in:cash,bank,razorpay',
+            'expense_head' => 'nullable|in:electricity,travel,other',
+            'client_id' => 'nullable|exists:clients,id',
+            'note' => 'nullable|string|max:160',
+        ]);
+
+        $books = app(EmployeeBooks::class);
+
+        if ($data['kind'] === 'contra') {
+            abort_if(empty($data['from_account']) || empty($data['to_account']) || $data['from_account'] === $data['to_account'], 422, 'Choose two different ledgers for a contra entry.');
+        }
+
+        if ($data['kind'] === 'payment') {
+            abort_if(empty($data['expense_head']), 422, 'Choose electricity, travel, or other expenses.');
+        }
+
+        if ($data['kind'] === 'write_off') {
+            abort_if(empty($data['client_id']), 422, 'Choose the client whose unpaid amount is being settled.');
+            $outstanding = $books->clientOutstanding((int) $data['client_id']);
+            abort_if($outstanding <= 0, 422, 'This client has no unpaid amount to write off.');
+            abort_if((float) $data['amount'] - $outstanding > 0.009, 422, 'Write-off cannot be more than the unpaid amount.');
+        }
+
+        $prefix = match ($data['kind']) {
+            'receipt' => 'RC',
+            'payment' => 'PY',
+            'write_off' => 'WO',
+            default => 'CT',
+        };
+        $account = $data['account'] ?? 'cash';
+        $expenseHead = $data['kind'] === 'payment' ? $data['expense_head'] : null;
+        $category = match ($data['kind']) {
+            'receipt' => 'other_receipt',
+            'payment' => $expenseHead.'_expense',
+            'write_off' => 'write_off',
+            default => 'contra',
+        };
+
+        $row = null;
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            try {
+                $row = DB::transaction(function () use ($request, $data, $books, $prefix, $account, $expenseHead, $category) {
+                    if ($data['kind'] === 'write_off') {
+                        $outstanding = $books->clientOutstanding((int) $data['client_id']);
+                        abort_if($outstanding <= 0, 422, 'This client has no unpaid amount to write off.');
+                        abort_if((float) $data['amount'] - $outstanding > 0.009, 422, 'Write-off cannot be more than the unpaid amount.');
+                    }
+
+                    $row = BookVoucher::create([
+                        'voucher_no' => $books->nextVoucherNo($prefix),
+                        'voucher_date' => $data['voucher_date'],
+                        'kind' => $data['kind'],
+                        'category' => $category,
+                        'expense_head' => $expenseHead,
+                        'amount' => $data['amount'],
+                        'payment_mode' => $data['kind'] === 'write_off' ? 'Write-off' : ($data['payment_mode'] ?? ucfirst($account)),
+                        'account' => $data['kind'] === 'contra' ? ($data['from_account'] ?? 'cash') : ($data['kind'] === 'write_off' ? 'writeoff' : $account),
+                        'from_account' => $data['kind'] === 'contra' ? $data['from_account'] : null,
+                        'to_account' => $data['kind'] === 'contra' ? $data['to_account'] : null,
+                        'client_id' => $data['kind'] === 'write_off' ? $data['client_id'] : null,
+                        'note' => $data['note'] ?? null,
+                        'created_by' => $request->user()->id,
+                    ]);
+
+                    if ($data['kind'] === 'write_off') {
+                        $clientId = (int) $data['client_id'];
+                        $amount = round((float) $data['amount'], 2);
+                        $balance = round($books->clientOutstanding($clientId) - $amount, 2);
+                        $entry = ClientLedger::create([
+                            'client_id' => $clientId,
+                            'order_id' => null,
+                            'transaction_type' => 'credit',
+                            'amount' => $amount,
+                            'payment_mode' => 'Write-off',
+                            'balance' => max(0, $balance),
+                            'notes' => 'Write-off'.(! empty($data['note']) ? ' · '.$data['note'] : ''),
+                        ]);
+                        $postedAt = \Carbon\Carbon::parse($data['voucher_date'], 'Asia/Kolkata')->setTimeFrom(\Carbon\Carbon::now('Asia/Kolkata'))->utc();
+                        $entry->created_at = $postedAt;
+                        $entry->updated_at = $postedAt;
+                        $entry->save();
+                    }
+
+                    return $row;
+                });
+                break;
+            } catch (UniqueConstraintViolationException $exception) {
+                if ($attempt === 5) {
+                    throw $exception;
+                }
+            }
+        }
+
+        return response()->json(['data' => $row, 'message' => 'Voucher saved'], 201);
+    }
+
     public function accounts()
     {
         $documents = app(\App\Services\InvoiceDocument::class);
@@ -1004,7 +1482,12 @@ class AdminApiController extends Controller
                 'currency_locale' => SystemSetting::getValue('currency_locale', 'en-IN'),
                 'currency_display_mode' => SystemSetting::getValue('currency_display_mode', 'totals'),
                 'razorpay_enabled' => SystemSetting::getValue('razorpay_enabled', '0'),
+                'razorpay_mode' => SystemSetting::getValue('razorpay_mode', 'sandbox'),
                 'razorpay_key_id' => SystemSetting::getValue('razorpay_key_id', ''),
+                'razorpay_sandbox_key_id' => SystemSetting::getValue('razorpay_sandbox_key_id', ''),
+                'razorpay_production_key_id' => SystemSetting::getValue('razorpay_production_key_id', SystemSetting::getValue('razorpay_key_id', '')),
+                'razorpay_sandbox_secret_set' => SystemSetting::getValue('razorpay_sandbox_key_secret', '') !== '',
+                'razorpay_production_secret_set' => SystemSetting::getValue('razorpay_production_key_secret', '') !== '' || SystemSetting::getValue('razorpay_key_secret', '') !== '',
                 'company_bank_name' => SystemSetting::getValue('company_bank_name', ''),
                 'company_account_number' => SystemSetting::getValue('company_account_number', ''),
                 'company_ifsc' => SystemSetting::getValue('company_ifsc', ''),
@@ -1012,6 +1495,8 @@ class AdminApiController extends Controller
                 'company_upi_vpa' => SystemSetting::getValue('company_upi_vpa', ''),
                 'company_legal_name' => SystemSetting::getValue('company_legal_name', 'SWACHHA Laundry'),
                 'company_gstin' => SystemSetting::getValue('company_gstin', ''),
+                'gst_rate' => (string) \App\Services\GstRate::current(),
+                'gst_inclusive' => \App\Services\GstRate::currentInclusive() ? '1' : '0',
             ], \App\Support\WebsiteContent::all()),
         ]);
     }
@@ -1024,9 +1509,16 @@ class AdminApiController extends Controller
             'currency_locale' => 'required|string|max:20',
             'currency_display_mode' => 'required|in:note,lines,totals',
             'razorpay_enabled' => 'nullable|boolean',
+            'razorpay_mode' => 'nullable|in:sandbox,production',
             'razorpay_key_id' => 'nullable|string',
             'razorpay_key_secret' => 'nullable|string',
             'razorpay_webhook_secret' => 'nullable|string',
+            'razorpay_sandbox_key_id' => 'nullable|string',
+            'razorpay_sandbox_key_secret' => 'nullable|string',
+            'razorpay_sandbox_webhook_secret' => 'nullable|string',
+            'razorpay_production_key_id' => 'nullable|string',
+            'razorpay_production_key_secret' => 'nullable|string',
+            'razorpay_production_webhook_secret' => 'nullable|string',
             'company_bank_name' => 'nullable|string',
             'company_account_number' => 'nullable|string',
             'company_ifsc' => 'nullable|string',
@@ -1034,9 +1526,16 @@ class AdminApiController extends Controller
             'company_upi_vpa' => 'nullable|string',
             'company_legal_name' => 'nullable|string|max:160',
             'company_gstin' => 'nullable|string|max:20',
+            'gst_rate' => 'nullable|numeric|min:0|max:40',
+            'gst_inclusive' => 'nullable|boolean',
             'site_hero_title' => 'nullable|string|max:160',
             'site_hero_subtitle' => 'nullable|string|max:400',
+            'site_about_title' => 'nullable|string|max:160',
             'site_about' => 'nullable|string|max:2000',
+            'site_services_title' => 'nullable|string|max:160',
+            'site_services_intro' => 'nullable|string|max:600',
+            'site_contact_title' => 'nullable|string|max:160',
+            'site_contact_intro' => 'nullable|string|max:600',
             'site_step_1' => 'nullable|string|max:200',
             'site_step_2' => 'nullable|string|max:200',
             'site_step_3' => 'nullable|string|max:200',
@@ -1059,15 +1558,37 @@ class AdminApiController extends Controller
         foreach ([
             'currency_code', 'currency_symbol', 'currency_locale', 'currency_display_mode',
             'razorpay_key_id', 'company_bank_name', 'company_account_number', 'company_ifsc',
-            'company_bank_branch', 'company_upi_vpa', 'company_legal_name', 'company_gstin',
+            'company_bank_branch', 'company_upi_vpa', 'company_legal_name', 'company_gstin', 'gst_rate',
             ...\App\Support\WebsiteContent::KEYS,
         ] as $key) {
+            if (array_key_exists($key, $data)) {
+                $value = $key === 'gst_rate'
+                    ? (string) \App\Services\GstRate::normalize($data[$key] ?? 0)
+                    : ($data[$key] ?? '');
+                SystemSetting::setValue($key, $value);
+            }
+        }
+
+        if ($request->exists('gst_inclusive')) {
+            SystemSetting::setValue('gst_inclusive', $request->boolean('gst_inclusive') ? '1' : '0');
+        }
+
+        SystemSetting::setValue('razorpay_enabled', $request->boolean('razorpay_enabled') ? '1' : '0');
+        if (! empty($data['razorpay_mode'])) {
+            SystemSetting::setValue('razorpay_mode', $data['razorpay_mode']);
+        }
+        foreach (['razorpay_sandbox_key_id', 'razorpay_production_key_id'] as $key) {
             if (array_key_exists($key, $data)) {
                 SystemSetting::setValue($key, $data[$key] ?? '');
             }
         }
-
-        SystemSetting::setValue('razorpay_enabled', $request->boolean('razorpay_enabled') ? '1' : '0');
+        foreach (['razorpay_sandbox_key_secret', 'razorpay_sandbox_webhook_secret', 'razorpay_production_key_secret', 'razorpay_production_webhook_secret'] as $key) {
+            if (! empty($data[$key])) {
+                SystemSetting::setValue($key, $data[$key], true);
+            }
+        }
+        $mode = SystemSetting::getValue('razorpay_mode', 'sandbox') === 'production' ? 'production' : 'sandbox';
+        SystemSetting::setValue('razorpay_key_id', SystemSetting::getValue('razorpay_'.$mode.'_key_id', ''));
         SystemSetting::setValue('app_force_update', $request->boolean('app_force_update') ? '1' : '0');
 
         if (!empty($data['razorpay_key_secret'])) {

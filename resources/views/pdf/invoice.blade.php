@@ -72,15 +72,19 @@
     </table>
 
     <table class="totals">
+        @if(($doc['discount_amount'] ?? 0) > 0)
+            <tr><td>Amount before discount</td><td class="num">Rs. {{ number_format($doc['gross_amount'] ?? $doc['taxable_amount'], 2) }}</td></tr>
+            <tr><td>Discount{{ !empty($doc['coupon_code']) ? ' · '.$doc['coupon_code'] : '' }}</td><td class="num">Rs. {{ number_format($doc['discount_amount'], 2) }}</td></tr>
+        @endif
         <tr><td>Taxable value</td><td class="num">Rs. {{ number_format($doc['taxable_amount'], 2) }}</td></tr>
-        <tr><td>CGST 9%</td><td class="num">Rs. {{ number_format($doc['cgst_amount'], 2) }}</td></tr>
-        <tr><td>SGST 9%</td><td class="num">Rs. {{ number_format($doc['sgst_amount'], 2) }}</td></tr>
+        <tr><td>CGST {{ number_format($doc['cgst_rate'] ?? 0, 2) }}%</td><td class="num">Rs. {{ number_format($doc['cgst_amount'], 2) }}</td></tr>
+        <tr><td>SGST {{ number_format($doc['sgst_rate'] ?? 0, 2) }}%</td><td class="num">Rs. {{ number_format($doc['sgst_amount'], 2) }}</td></tr>
         @if($doc['igst_amount'] > 0)
             <tr><td>IGST</td><td class="num">Rs. {{ number_format($doc['igst_amount'], 2) }}</td></tr>
         @endif
         <tr class="grand"><td>Total</td><td class="num">Rs. {{ number_format($doc['total_amount'], 2) }}</td></tr>
     </table>
 
-    <p class="muted" style="margin-top: 28px;">This is a computer-generated GST invoice. CGST and SGST are charged at 9% each on the taxable value.</p>
+    <p class="muted" style="margin-top: 28px;">This is a computer-generated tax invoice. GST on this invoice is {{ number_format($doc['gst_rate'] ?? 0, 2) }}%, split equally as CGST and SGST. {{ !empty($doc['gst_inclusive']) ? 'GST is included in the item rates, and the taxable value is the amount before that GST.' : 'GST is charged on the item amount.' }} The rate and the GST basis are the ones saved on this invoice.</p>
 </body>
 </html>

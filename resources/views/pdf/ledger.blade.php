@@ -28,6 +28,7 @@
         <tr><td>Opening balance</td><td class="num">Rs. {{ number_format($report['opening_balance'], 2) }}</td></tr>
         <tr><td>Bill amount</td><td class="num">Rs. {{ number_format($report['bill_amount'], 2) }}</td></tr>
         <tr><td>Collected amount</td><td class="num">Rs. {{ number_format($report['collected_amount'], 2) }}</td></tr>
+        <tr><td>Write-off</td><td class="num">Rs. {{ number_format($report['write_off_amount'] ?? 0, 2) }}</td></tr>
         <tr><td>Closing balance</td><td class="num">Rs. {{ number_format($report['closing_balance'], 2) }}</td></tr>
         <tr>
             <td>Tally</td>
@@ -45,12 +46,13 @@
                 <th>Particular</th>
                 <th class="num">Bill</th>
                 <th class="num">Collected</th>
+                <th class="num">Write-off</th>
                 <th class="num">Balance</th>
             </tr>
         </thead>
         <tbody>
             <tr>
-                <td colspan="5">Opening balance</td>
+                <td colspan="6">Opening balance</td>
                 <td class="num">{{ number_format($report['opening_balance'], 2) }}</td>
             </tr>
             @forelse($report['lines'] as $line)
@@ -60,19 +62,21 @@
                     <td>{{ $line['particular'] }}{{ $line['mode'] ? ' · '.$line['mode'] : '' }}</td>
                     <td class="num">{{ $line['bill_amount'] ? number_format($line['bill_amount'], 2) : '—' }}</td>
                     <td class="num">{{ $line['collected_amount'] ? number_format($line['collected_amount'], 2) : '—' }}</td>
+                    <td class="num">{{ ! empty($line['write_off_amount']) ? number_format($line['write_off_amount'], 2) : '—' }}</td>
                     <td class="num">{{ number_format($line['balance'], 2) }}</td>
                 </tr>
             @empty
-                <tr><td colspan="6">No bills or collections in this period.</td></tr>
+                <tr><td colspan="7">No bills or collections in this period.</td></tr>
             @endforelse
             <tr>
                 <td colspan="3"><strong>Total</strong></td>
                 <td class="num"><strong>{{ number_format($report['bill_amount'], 2) }}</strong></td>
                 <td class="num"><strong>{{ number_format($report['collected_amount'], 2) }}</strong></td>
+                <td class="num"><strong>{{ number_format($report['write_off_amount'] ?? 0, 2) }}</strong></td>
                 <td class="num"><strong>{{ number_format($report['closing_balance'], 2) }}</strong></td>
             </tr>
         </tbody>
     </table>
-    <p class="muted">Closing balance = opening balance + bill amount − collected amount.</p>
+    <p class="muted">Closing balance = opening balance + bill amount − collected amount − write-off.</p>
 </body>
 </html>

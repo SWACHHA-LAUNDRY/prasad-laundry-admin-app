@@ -8,6 +8,7 @@ use App\Models\Rate;
 use App\Models\Service;
 use App\Models\SystemSetting;
 use App\Services\BrandFavicon;
+use App\Services\RateBook;
 use App\Support\Money;
 use App\Support\WebsiteContent;
 use Illuminate\Http\Request;
@@ -15,9 +16,69 @@ use Illuminate\Http\Response;
 
 class CatalogController extends Controller
 {
-    public function services()
+    public function services(Request $request)
     {
-        return response()->json(Service::query()->where('is_active', true)->orderBy('name')->get());
+        $clientType = $request->get('client_type', 'retail') === 'commercial' ? 'commercial' : 'retail';
+        $column = $clientType === 'commercial' ? 'available_commercial' : 'available_retail';
+        $rates = app(RateBook::class)->currentRates()->groupBy('service_id');
+        $client = $request->user('sanctum')?->clientProfile;
+
+        return response()->json(
+            Service::query()->where('is_active', true)->where($column, true)->orderBy('name')->get()
+                ->map(function (Service $service) use ($clientType, $rates, $client) {
+                    $rows = $rates->get($service->id, collect());
+                    $typed = $rows->where('client_type', $clientType)->min('base_price');
+                    if ($typed === null && $clientType === 'commercial') {
+                        $typed = $rows->where('client_type', 'retail')->min('base_price');
+                    }
+                    $payable = $typed !== null ? ($client ? $client->payablePrice((float) $typed) : (float) $typed) : null;
+
+                    return array_merge($service->toArray(), [
+                        'from_price' => $payable,
+                        'from_price_label' => $payable !== null ? Money::format($payable) : null,
+                    ]);
+                })
+                ->values()
+        );
+    }
+
+    public function websiteServices()
+    {
+        $rates = app(RateBook::class)->currentRates()->groupBy('service_id');
+
+        return response()->json(
+            Service::query()
+                ->where('is_active', true)
+                ->where(function ($query) {
+                    $query->where('available_retail', true)->orWhere('available_commercial', true);
+                })
+                ->orderBy('name')
+                ->get()
+                ->map(function (Service $service) use ($rates) {
+                    $rows = $rates->get($service->id, collect());
+                    $retail = $rows->where('client_type', 'retail')->min('base_price');
+                    $commercial = $rows->where('client_type', 'commercial')->min('base_price');
+                    if ($commercial === null && $service->available_commercial) {
+                        $commercial = $retail;
+                    }
+
+                    $showRetail = $service->available_retail && $service->show_rate_retail && $retail !== null;
+                    $showCommercial = $service->available_commercial && $service->show_rate_commercial && $commercial !== null;
+
+                    return [
+                        'id' => $service->id,
+                        'code' => $service->code,
+                        'name' => $service->name,
+                        'public_blurb' => $service->public_blurb,
+                        'tat_hours' => $service->tat_hours,
+                        'available_retail' => (bool) $service->available_retail,
+                        'available_commercial' => (bool) $service->available_commercial,
+                        'retail_from_label' => $showRetail ? Money::format((float) $retail) : null,
+                        'commercial_from_label' => $showCommercial ? Money::format((float) $commercial) : null,
+                    ];
+                })
+                ->values()
+        );
     }
 
     public function items(Request $request)
@@ -25,6 +86,11 @@ class CatalogController extends Controller
         $query = Item::query()->with('unit')->where('is_active', true);
         if ($request->filled('service_id')) {
             $serviceId = $request->integer('service_id');
+            $clientType = $request->get('client_type', 'retail') === 'commercial' ? 'commercial' : 'retail';
+            $service = Service::query()->find($serviceId);
+            if (! app(RateBook::class)->offered($service, $clientType)) {
+                return response()->json([]);
+            }
             $query->whereHas('services', function ($q) use ($serviceId) {
                 $q->where('services.id', $serviceId)->where('item_service_mappings.is_allowed', true);
             });
@@ -35,32 +101,40 @@ class CatalogController extends Controller
 
     public function rates(Request $request)
     {
-        $clientType = $request->get('client_type', 'retail');
-        $query = Rate::query()
-            ->with(['item', 'service', 'unit'])
-            ->where('is_active', true)
-            ->where('client_type', $clientType);
-        if ($clientType !== 'retail' && ! (clone $query)->exists()) {
-            $query = Rate::query()
-                ->with(['item', 'service', 'unit'])
-                ->where('is_active', true)
-                ->where('client_type', 'retail');
+        $clientType = $request->get('client_type', 'retail') === 'commercial' ? 'commercial' : 'retail';
+        $column = $clientType === 'commercial' ? 'available_commercial' : 'available_retail';
+        $serviceIds = Service::query()->where('is_active', true)->where($column, true)->pluck('id');
+
+        $current = app(RateBook::class)->currentRates()->whereIn('service_id', $serviceIds)->values();
+        $typed = $current->where('client_type', $clientType)->values();
+
+        if ($clientType === 'commercial') {
+            $covered = $typed->map(fn (Rate $rate) => $rate->item_id.'-'.$rate->service_id)->all();
+            $fallback = $current
+                ->where('client_type', 'retail')
+                ->filter(fn (Rate $rate) => ! in_array($rate->item_id.'-'.$rate->service_id, $covered, true));
+            $typed = $typed->concat($fallback)->values();
         }
-        $rates = $query
-            ->get()
-            ->map(function (Rate $rate) {
-                return [
-                    'id' => $rate->id,
-                    'item_id' => $rate->item_id,
-                    'service_id' => $rate->service_id,
-                    'unit_id' => $rate->unit_id,
-                    'base_price' => $rate->base_price,
-                    'base_price_label' => Money::format($rate->base_price),
-                    'item' => $rate->item,
-                    'service' => $rate->service,
-                    'unit' => $rate->unit,
-                ];
-            });
+
+        $client = $request->user('sanctum')?->clientProfile;
+        $rates = $typed->map(function (Rate $rate) use ($client) {
+            $list = (float) $rate->base_price;
+            $payable = $client ? $client->payablePrice($list) : $list;
+
+            return [
+                'id' => $rate->id,
+                'item_id' => $rate->item_id,
+                'service_id' => $rate->service_id,
+                'unit_id' => $rate->unit_id,
+                'client_type' => $rate->client_type,
+                'base_price' => $list,
+                'payable_price' => $payable,
+                'base_price_label' => Money::format($payable),
+                'item' => $rate->item,
+                'service' => $rate->service,
+                'unit' => $rate->unit,
+            ];
+        });
 
         return response()->json($rates);
     }
@@ -83,6 +157,8 @@ class CatalogController extends Controller
         return response()->json([
             'currency' => Money::settings(),
             'currency_note' => Money::note(),
+            'gst_rate' => \App\Services\GstRate::current(),
+            'gst_inclusive' => \App\Services\GstRate::currentInclusive(),
             'brand' => [
                 'name' => 'SWACHHA',
                 'tagline' => 'Laundry',
@@ -105,7 +181,12 @@ class CatalogController extends Controller
             'website' => [
                 'hero_title' => $site['site_hero_title'],
                 'hero_subtitle' => $site['site_hero_subtitle'],
+                'about_title' => $site['site_about_title'],
                 'about' => $site['site_about'],
+                'services_title' => $site['site_services_title'],
+                'services_intro' => $site['site_services_intro'],
+                'contact_title' => $site['site_contact_title'],
+                'contact_intro' => $site['site_contact_intro'],
                 'steps' => [
                     $site['site_step_1'],
                     $site['site_step_2'],
@@ -120,7 +201,8 @@ class CatalogController extends Controller
                 'footer_text' => $site['site_footer_text'],
             ],
             'razorpay_enabled' => SystemSetting::getValue('razorpay_enabled', '0') === '1',
-            'razorpay_key_id' => SystemSetting::getValue('razorpay_key_id', ''),
+            'razorpay_key_id' => SystemSetting::getValue('razorpay_'.(SystemSetting::getValue('razorpay_mode', 'sandbox') === 'production' ? 'production' : 'sandbox').'_key_id', '') ?: SystemSetting::getValue('razorpay_key_id', ''),
+            'razorpay_mode' => SystemSetting::getValue('razorpay_mode', 'sandbox') === 'production' ? 'production' : 'sandbox',
             'company_bank' => [
                 'account_name' => SystemSetting::getValue('company_bank_name', ''),
                 'account_number' => SystemSetting::getValue('company_account_number', ''),
