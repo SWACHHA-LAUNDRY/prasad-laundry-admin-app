@@ -80,11 +80,16 @@ Route::prefix('v1')->group(function () {
             Route::get('/rider-locations', [DeviceController::class, 'latestLocations']);
             Route::get('/units', [$admin, 'units']);
             Route::post('/units', [$admin, 'storeUnit']);
+            Route::patch('/units/{unit}', [$admin, 'updateUnit']);
+            Route::delete('/units/{unit}', [$admin, 'destroyUnit']);
             Route::get('/items', [$admin, 'items']);
             Route::post('/items', [$admin, 'storeItem']);
+            Route::patch('/items/{item}', [$admin, 'updateItem']);
+            Route::delete('/items/{item}', [$admin, 'destroyItem']);
             Route::get('/services', [$admin, 'services']);
             Route::post('/services', [$admin, 'storeService']);
             Route::patch('/services/{service}', [$admin, 'updateService']);
+            Route::delete('/services/{service}', [$admin, 'destroyService']);
             Route::get('/rates', [$admin, 'rates']);
             Route::post('/rates', [$admin, 'storeRate']);
             Route::get('/discounts', [$admin, 'discounts']);
@@ -96,6 +101,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/clients', [$admin, 'clients']);
             Route::post('/clients', [$admin, 'storeClient']);
             Route::patch('/clients/{client}', [$admin, 'updateClient']);
+            Route::get('/clients/{client}/history', [$admin, 'clientHistory']);
             Route::patch('/clients/{client}/addresses/{address}', [$admin, 'updateClientAddress']);
             Route::get('/users', [$admin, 'users']);
             Route::post('/users', [$admin, 'storeUser']);
@@ -119,6 +125,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/employees', [$admin, 'employees']);
             Route::post('/employees', [$admin, 'storeEmployee']);
             Route::patch('/employees/{employee}', [$admin, 'updateEmployee']);
+            Route::delete('/employees/{employee}', [$admin, 'destroyEmployee']);
             Route::get('/labour/sheet', [$admin, 'labourSheet']);
             Route::post('/labour/attendance', [$admin, 'saveAttendance']);
             Route::post('/labour/advance', [$admin, 'saveAdvance']);

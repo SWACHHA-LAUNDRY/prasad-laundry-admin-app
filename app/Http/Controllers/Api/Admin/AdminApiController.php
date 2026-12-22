@@ -72,11 +72,50 @@ class AdminApiController extends Controller
         return response()->json(['data' => $unit, 'message' => 'Unit saved'], 201);
     }
 
+    public function updateUnit(Request $request, Unit $unit)
+    {
+        $data = $request->validate([
+            'code' => ['required', 'string', 'max:20', Rule::unique('units', 'code')->ignore($unit->id)],
+            'name' => 'required|string|max:80',
+            'allows_decimal' => 'nullable|boolean',
+            'is_active' => 'nullable|boolean',
+        ]);
+        $unit->update([
+            'code' => $data['code'],
+            'name' => $data['name'],
+            'allows_decimal' => $request->boolean('allows_decimal', (bool) $unit->allows_decimal),
+            'is_active' => $request->has('is_active') ? $request->boolean('is_active') : (bool) $unit->is_active,
+        ]);
+
+        return response()->json(['data' => $unit->fresh(), 'message' => 'Unit updated']);
+    }
+
+    public function destroyUnit(Unit $unit)
+    {
+        $used = Item::query()->where('unit_id', $unit->id)->exists()
+            || Rate::query()->where('unit_id', $unit->id)->exists()
+            || DB::table('order_items')->where('unit_id', $unit->id)->exists();
+
+        if ($used) {
+            $unit->update(['is_active' => false]);
+
+            return response()->json([
+                'data' => $unit->fresh(),
+                'deactivated' => true,
+                'message' => 'This unit is used on items, rates, or orders, so it was deactivated.',
+            ]);
+        }
+
+        $unit->delete();
+
+        return response()->json(['deactivated' => false, 'message' => 'Unit removed']);
+    }
+
     public function items()
     {
         return response()->json([
             'data' => Item::with('unit')->orderBy('name')->get(),
-            'units' => Unit::where('is_active', true)->get(),
+            'units' => Unit::orderBy('name')->get(),
         ]);
     }
 
@@ -91,6 +130,46 @@ class AdminApiController extends Controller
         $item = Item::create($data + ['is_active' => true]);
 
         return response()->json(['data' => $item->load('unit'), 'message' => 'Item saved'], 201);
+    }
+
+    public function updateItem(Request $request, Item $item)
+    {
+        $data = $request->validate([
+            'code' => ['required', 'string', Rule::unique('items', 'code')->ignore($item->id)],
+            'name' => 'required|string',
+            'category' => 'nullable|string',
+            'unit_id' => 'required|exists:units,id',
+            'is_active' => 'nullable|boolean',
+        ]);
+        $item->update([
+            'code' => $data['code'],
+            'name' => $data['name'],
+            'category' => $data['category'] ?? null,
+            'unit_id' => $data['unit_id'],
+            'is_active' => $request->has('is_active') ? $request->boolean('is_active') : (bool) $item->is_active,
+        ]);
+
+        return response()->json(['data' => $item->fresh('unit'), 'message' => 'Item updated']);
+    }
+
+    public function destroyItem(Item $item)
+    {
+        $used = Rate::query()->where('item_id', $item->id)->exists()
+            || DB::table('order_items')->where('item_id', $item->id)->exists();
+
+        if ($used) {
+            $item->update(['is_active' => false]);
+
+            return response()->json([
+                'data' => $item->fresh('unit'),
+                'deactivated' => true,
+                'message' => 'This item is used on rates or orders, so it was deactivated.',
+            ]);
+        }
+
+        $item->delete();
+
+        return response()->json(['deactivated' => false, 'message' => 'Item removed']);
     }
 
     public function services()
@@ -162,9 +241,30 @@ class AdminApiController extends Controller
         if (! $data['available_commercial']) {
             $data['show_rate_commercial'] = false;
         }
+        $data['is_active'] = $request->has('is_active') ? $request->boolean('is_active') : (bool) $service->is_active;
         $service->update($data);
 
         return response()->json(['data' => $service->fresh(), 'message' => 'Service updated']);
+    }
+
+    public function destroyService(Service $service)
+    {
+        $used = Rate::query()->where('service_id', $service->id)->exists()
+            || DB::table('order_items')->where('service_id', $service->id)->exists();
+
+        if ($used) {
+            $service->update(['is_active' => false]);
+
+            return response()->json([
+                'data' => $service->fresh(),
+                'deactivated' => true,
+                'message' => 'This service is used on rates or orders, so it was deactivated.',
+            ]);
+        }
+
+        $service->delete();
+
+        return response()->json(['deactivated' => false, 'message' => 'Service removed']);
     }
 
     public function discounts()
@@ -543,10 +643,61 @@ class AdminApiController extends Controller
             'phone' => $user->phone,
             'role' => $user->role,
             'is_active' => (bool) $user->is_active,
+            'client_id' => $user->clientProfile?->id,
             'client_code' => $user->clientProfile?->client_code,
             'client_type' => $user->clientProfile?->client_type,
             'company_name' => $user->clientProfile?->company_name,
         ];
+    }
+
+    public function clientHistory(Request $request, Client $client)
+    {
+        $data = $request->validate([
+            'from' => 'nullable|date',
+            'to' => 'nullable|date',
+        ]);
+        $from = $data['from'] ?? null;
+        $to = $data['to'] ?? null;
+        $client->load([
+            'user:id,name,email,phone',
+            'addresses' => fn ($query) => $query->orderByDesc('is_default')->orderBy('id'),
+        ]);
+
+        $start = $from ? \Carbon\Carbon::parse($from, 'Asia/Kolkata')->startOfDay()->utc() : null;
+        $end = $to ? \Carbon\Carbon::parse($to, 'Asia/Kolkata')->endOfDay()->utc() : null;
+        $orders = Order::query()
+            ->where('client_id', $client->id)
+            ->when($start, fn ($query) => $query->where('created_at', '>=', $start))
+            ->when($end, fn ($query) => $query->where('created_at', '<=', $end))
+            ->latest()
+            ->limit(100)
+            ->get(['id', 'order_number', 'status', 'total_amount', 'payment_status', 'created_at'])
+            ->map(fn (Order $order) => [
+                'id' => $order->id,
+                'order_number' => $order->order_number,
+                'status' => $order->status,
+                'payment_status' => $order->payment_status,
+                'total_amount' => round((float) $order->total_amount, 2),
+                'created_at' => optional($order->created_at)?->timezone('Asia/Kolkata')->format('d M Y, h:i A'),
+            ])
+            ->values();
+
+        return response()->json([
+            'client' => [
+                'id' => $client->id,
+                'client_code' => $client->client_code,
+                'client_type' => $client->client_type,
+                'company_name' => $client->company_name,
+                'gstin' => $client->gstin,
+                'discount_percent' => $client->discountPercent(),
+                'name' => $client->user?->name,
+                'email' => $client->user?->email,
+                'phone' => $client->user?->phone,
+                'addresses' => $client->addresses,
+            ],
+            'orders' => $orders,
+            'ledger' => app(\App\Services\ClientLedgerReport::class)->build($client, $from, $to, false),
+        ]);
     }
 
     public function storeClient(Request $request)
@@ -1403,6 +1554,28 @@ class AdminApiController extends Controller
         $employee->update($data);
 
         return response()->json(['data' => $employee->fresh(), 'message' => 'Employee updated']);
+    }
+
+    public function destroyEmployee(Employee $employee)
+    {
+        $used = $employee->attendance()->exists()
+            || $employee->advances()->exists()
+            || $employee->payments()->exists()
+            || $employee->wagePayments()->exists();
+
+        if ($used) {
+            $employee->update(['is_active' => false]);
+
+            return response()->json([
+                'data' => $employee->fresh(),
+                'deactivated' => true,
+                'message' => 'This employee has attendance or wage records, so the record was deactivated.',
+            ]);
+        }
+
+        $employee->delete();
+
+        return response()->json(['deactivated' => false, 'message' => 'Employee removed']);
     }
 
     public function labourSheet(Request $request)

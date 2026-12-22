@@ -8,10 +8,12 @@ use Carbon\Carbon;
 
 class ClientLedgerReport
 {
-    public function build(Client $client, ?string $from, ?string $to): array
+    public function build(Client $client, ?string $from, ?string $to, bool $sync = true): array
     {
         $client->loadMissing('user');
-        app(InvoiceDocument::class)->syncClient((int) $client->id);
+        if ($sync) {
+            app(InvoiceDocument::class)->syncClient((int) $client->id);
+        }
         [$start, $end] = $this->bounds($from, $to);
 
         $openingQuery = ClientLedger::query()->where('client_id', $client->id);
